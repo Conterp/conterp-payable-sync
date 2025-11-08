@@ -136,6 +136,7 @@ def main() -> int:
     deduplicate_cross_boards(
         df_all_monday=df_monday_all,
         df_details_optional=df_enriquecido if not df_enriquecido.empty else None,
+        cost_centers_map=cost_centers,   # adiciona o mapa completo de centros
         apply_changes=True,   # False = dry-run; True = aplica
         # verbose=True,       # padrão já é True
     )
