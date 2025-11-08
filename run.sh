@@ -1,4 +1,4 @@
-# !/bin/bash
+#!/bin/bash
 # Caminho base da automação
 cd /opt/automations/conterp-payable-sync
 
