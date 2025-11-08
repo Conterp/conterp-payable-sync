@@ -1,4 +1,3 @@
-# src/main.py
 from __future__ import annotations
 
 import json
@@ -14,14 +13,12 @@ from src.utils.filter_baixa_no_exclusion import filter_unpaid_without_exclusion
 from src.core.monday.monday_read_all import read_targets_and_consolidate
 from src.utils.compare_new_ids import find_new_bimer_ids
 from src.core.bimer.enrich_payables import enrich_payables_details
+from src.core.monday.create_new_items import create_monday_items
+from src.utils.find_monday_duplicates import find_monday_duplicates
+from src.core.monday.deduplicate_items import deduplicate_cross_boards
 
 
 def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
-    """
-    Normaliza colunas de data para string 'YYYY-MM-DD' sem parsing pesado e sem warnings.
-    - Mantém vazio/NaN.
-    - Se vier timestamp, corta para os 10 primeiros caracteres (a parte da data).
-    """
     for col in columns:
         if col in df.columns:
             df.loc[:, col] = (
@@ -43,7 +40,6 @@ def main() -> int:
     # 2) Parâmetros de data/consulta para o Bimer
     print("\n2️⃣  Montando parâmetros de consulta do Bimer...")
     bimer_params = build_params()
-    # opcional: log leve
     print("   Parâmetros:", json.dumps(bimer_params, indent=2, ensure_ascii=False))
 
     # 3) Contagem rápida (páginas e total de pagamentos)
@@ -61,9 +57,9 @@ def main() -> int:
     else:
         print("   ⚠️ Nenhum Centro de Custo retornado.")
 
-    # 5) Títulos (ID, DataBaixa, DataExclusao) – aqui você escolhe fetch_all=True/False
+    # 5) Títulos (ID, DataBaixa, DataExclusao)
     print("\n5️⃣  Buscando títulos (Bimer) - ID / DataBaixa / DataExclusao...")
-    total_paginas_ret, total_registros_ret, df_baixas = fetch_payables(bimer_params, fetch_all=True)
+    _, _, df_baixas = fetch_payables(bimer_params, fetch_all=True)
     print(f"\n✅ Existem {len(df_baixas)} Pagamentos no Total.")
     if not df_baixas.empty:
         print(df_baixas)
@@ -73,7 +69,7 @@ def main() -> int:
     df_sem_exclusao = filter_unpaid_without_exclusion(df_baixas)
     print(f"   \n🧮 Filtrados: {len(df_sem_exclusao)}")
     if not df_sem_exclusao.empty:
-        print(df_sem_exclusao.head())
+        print(df_sem_exclusao)
 
     # 7) Monday: ler boards/grupos configurados e consolidar
     print("\n7️⃣  Lendo itens do Monday (boards e grupos configurados)...")
@@ -93,32 +89,68 @@ def main() -> int:
     )
     print(f"   ✨ Total de IDs novos: {len(ids_novos)}")
     if not df_novos_ids.empty:
-        print(df_novos_ids.head())
+        print(df_novos_ids)
 
-    # 9) Enriquecimento: coletar detalhes completos dos novos IDs no Bimer
+    # 9) Enriquecimento dos novos IDs
     print("\n9️⃣  Enriquecendo novos IDs com detalhes do Bimer...")
     if ids_novos:
         df_enriquecido = enrich_payables_details(
             new_bimer_ids=ids_novos,
             cost_centers_map=cost_centers,
-            max_workers=8,  # ajuste conforme recursos
+            max_workers=8,
         )
         print(f"   📦 Pagamentos enriquecidos: {len(df_enriquecido)}")
         if not df_enriquecido.empty:
-            # Normalização leve das datas (sem warnings)
             _normalize_date_columns_iso(
                 df_enriquecido,
                 ["Dt. venc. Original", "Dt. da Realização", "Dt. Reprogramado"],
             )
-            print(df_enriquecido.head())
+            print(df_enriquecido)
     else:
         df_enriquecido = pd.DataFrame()
         print("   ℹ️ Não há novos IDs para enriquecer.")
 
-    # 🔜 Próximos passos (ganchos para a próxima etapa do projeto)
+    # 10) Envio para o Monday
+    if not df_enriquecido.empty:
+        print("\n🔟 Enviando novos itens para o Monday...")
+        created_ids = create_monday_items(df_enriquecido)
+        print(f"   ✅ Itens criados no Monday: {len(created_ids)}")
+    else:
+        print("\n🔟 Enviando novos itens para o Monday...")
+        print("   ℹ️ Nada a enviar (df_enriquecido está vazio).")
+
+    # 11) Recarregar Monday e identificar duplicados
+    print("\n1️⃣1️⃣ Recarregando itens do Monday e procurando duplicados...")
+    df_monday_all, _ = read_targets_and_consolidate()
+    print(f"   ✅ Total coletado agora: {len(df_monday_all)} itens.")
+
+    df_duplicados, df_duplicados_view = find_monday_duplicates(df_monday_all, key_col="ID (Bimer)")
+    if not df_duplicados_view.empty:
+        print("\n🔁 Duplicados (visão amigável):")
+        print(df_duplicados_view)
+    else:
+        print("\n🔁 Duplicados: nenhum encontrado.")
+
+    # 12) Deduplicação cross-boards (consolida em Contas a Pagar)
+    print("\n1️⃣2️⃣ Executando deduplicação{}...".format(" (dry-run)" if not True else ""))
+    result = deduplicate_cross_boards(
+        df_all_monday=df_monday_all,
+        df_details_optional=df_enriquecido if not df_enriquecido.empty else None,
+        apply_changes=True,  # False = simulação; True = aplica
+    )
+
+    # Resumo padronizado
+    print(f"🔎 IDs duplicados únicos (cross-board): {result.get('duplicate_ids_count', 0)}")
+    print(f"✅ Movidos: {result.get('moved', 0)} | ✅ Criados: {result.get('created', 0)} | ✅ Deletados: {result.get('deleted', 0)}")
+    if result.get("warnings"):
+        print("⚠️ Avisos:")
+        for w in result["warnings"]:
+            print(" -", w)
+
+    # Próximos passos
     print("\n🔜 Próximos passos (em módulos separados):")
-    print("   • Criar itens no Monday com base no df_enriquecido (colunas já no layout).")
-    print("   • Pós-processamento: limpar duplicados e remover 'órfãos' no Monday, se aplicável.")
+    print("   • Ativar True=True quando quiser aplicar a deduplicação de fato.")
+    print("   • Remover 'órfãos' no Monday, se aplicável.")
     print("   • Logs/observabilidade e persistência de checkpoints (opcional).")
 
     print("\n🏁 Fluxo principal concluído.\n")

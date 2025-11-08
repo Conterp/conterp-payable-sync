@@ -1,4 +1,3 @@
-# src/core/monday_read_all.py
 from __future__ import annotations
 
 import json

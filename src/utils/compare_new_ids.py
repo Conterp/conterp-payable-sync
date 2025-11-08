@@ -6,9 +6,6 @@ import pandas as pd
 
 
 def _normalize_id_series(series: pd.Series) -> pd.Series:
-    """
-    Normaliza uma série de IDs: remove nulos, converte para string e aplica strip().
-    """
     return (
         series.dropna()
         .astype(str)

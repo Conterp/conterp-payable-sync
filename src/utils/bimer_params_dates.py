@@ -1,6 +1,5 @@
 from datetime import date
 
-# --- ajuste aqui se quiser simular "hoje" ---
 # FAKE_TODAY = date(2042, 7, 31)  # Simula o ano que quiser
 FAKE_TODAY = None  # Vai gerar na data real
 

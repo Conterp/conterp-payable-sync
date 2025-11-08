@@ -1,9 +1,3 @@
-# src/core/auth.py
-"""
-Autenticação Bimer (Alterdata).
-Variáveis usadas: ALTERDATA_BASE_URL, ALTERDATA_USER, ALTERDATA_PASS, BIMER_TIMEOUT_S.
-"""
-
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry

@@ -1,4 +1,3 @@
-# src/config/settings.py
 import os
 import json
 from typing import Any, Dict, List, Optional, Tuple
@@ -6,7 +5,6 @@ from dotenv import load_dotenv
 
 # Carrega as variáveis do .env (na raiz do projeto)
 load_dotenv()
-
 # ===========================
 # 🔐 Configurações Bimer
 # ===========================
