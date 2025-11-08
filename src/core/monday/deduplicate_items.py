@@ -1,4 +1,3 @@
-# src/core/monday/deduplicate_items.py
 from __future__ import annotations
 
 import json
@@ -50,7 +49,6 @@ def _gql(session: requests.Session, query: str, variables: dict, timeout: int = 
     data = resp.json()
     if "errors" in data:
         raise RuntimeError(f"GraphQL errors: {data['errors']}")
-    # retorna o nó "data" para facilitar
     return data["data"]
 
 # ===========================
@@ -96,13 +94,11 @@ def _create_item(
         "column_values": json.dumps(column_values, ensure_ascii=False),
     }
     data = _gql(session, _MUT_CREATE_ITEM, vars_)
-    # _gql já devolve o nó "data"
     return str(data["create_item"]["id"])
 
 # ===========================
 # 🧰 Helpers
 # ===========================
-# IDs mínimos p/ criação no board Contas (quando necessário)
 _COLS = {
     "name": "name",
     "id_bimer": "text_mkw4q0st",
@@ -126,34 +122,37 @@ def _pick_group_defaults() -> Tuple[Optional[str], Optional[str]]:
 
 def _make_minimal_cv(bimer_id: str, df_hint: Optional[pd.DataFrame] = None) -> Tuple[str, dict]:
     item_name = str(bimer_id)
-    cv = {_COLS["id_bimer"]: str(bimer_id)}
+    column_values = {_COLS["id_bimer"]: str(bimer_id)}
 
     if df_hint is not None and not df_hint.empty and "ID" in df_hint.columns:
         row = df_hint.loc[df_hint["ID"].astype(str).str.strip() == str(bimer_id).strip()]
         if not row.empty:
             r = row.iloc[0]
-            # Nome do item no Monday
             item_name = _norm(r.get("Numero af")) or _norm(r.get("Nr. título")) or item_name
-            # Datas opcionais
             v = _date_val(r.get("Dt. venc. Original"))
             if v:
-                cv[_COLS["dt_venc"]] = v
+                column_values[_COLS["dt_venc"]] = v
             v = _date_val(r.get("Dt. Reprogramado"))
             if v:
-                cv[_COLS["dt_reprogramado"]] = v
+                column_values[_COLS["dt_reprogramado"]] = v
 
-    return item_name, cv
+    return item_name, column_values
 
 # ===========================
-# 🧹 Núcleo da Deduplicação
+# 🧹 Núcleo da Deduplicação (com logs internos)
 # ===========================
 def deduplicate_cross_boards(
     df_all_monday: pd.DataFrame,
     df_details_optional: Optional[pd.DataFrame] = None,
     apply_changes: bool = False,
+    verbose: bool = True,
 ) -> Dict[str, object]:
+
+    if verbose:
+        print("\n1️⃣2️⃣ Executando deduplicação{}...".format(" (dry-run)" if not apply_changes else ""))
+
     if df_all_monday is None or df_all_monday.empty:
-        return {
+        summary = {
             "duplicate_ids_count": 0,
             "moved": 0,
             "created": 0,
@@ -161,13 +160,19 @@ def deduplicate_cross_boards(
             "warnings": ["DataFrame do Monday vazio — nada a deduplicar."],
             "dry_run": not apply_changes,
         }
+        if verbose:
+            print("🔎 IDs duplicados únicos (cross-board): 0")
+            print("✅ Movidos: 0 | ✅ Criados: 0 | ✅ Deletados: 0")
+            print("⚠️ Avisos:")
+            print(" - DataFrame do Monday vazio — nada a deduplicar.")
+        return summary
 
     board_contas = str(BOARD_CONTAS_A_PAGAR) if BOARD_CONTAS_A_PAGAR else None
     board_reprog = str(BOARD_REPROGRAMADOS) if BOARD_REPROGRAMADOS else None
     group_contas, group_reprog = _pick_group_defaults()
 
     if not board_contas or not group_contas:
-        return {
+        summary = {
             "duplicate_ids_count": 0,
             "moved": 0,
             "created": 0,
@@ -175,50 +180,56 @@ def deduplicate_cross_boards(
             "warnings": ["Config ausente: BOARD_CONTAS_A_PAGAR e/ou GROUPS_CONTAS_JSON."],
             "dry_run": not apply_changes,
         }
+        if verbose:
+            print("🔎 IDs duplicados únicos (cross-board): 0")
+            print("✅ Movidos: 0 | ✅ Criados: 0 | ✅ Deletados: 0")
+            print("⚠️ Avisos:")
+            print(" - Config ausente: BOARD_CONTAS_A_PAGAR e/ou GROUPS_CONTAS_JSON.")
+        return summary
 
-    # sessão Monday só se for aplicar; no dry-run não precisamos abrir conexão
     session = _build_monday_session() if apply_changes else None
 
-    # Normalização mínima nas colunas relevantes
+    # Normalização leve
     df = df_all_monday.copy()
-    for c in ["Board ID", "ID (Monday)", "ID do Grupo", "Numero af", "ID (Bimer)", "Board", "Nome do Grupo"]:
-        if c in df.columns:
-            df[c] = df[c].astype(str).str.strip()
+    for col in ["Board ID", "ID (Monday)", "ID do Grupo", "Numero af", "ID (Bimer)", "Board", "Nome do Grupo"]:
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip()
 
-    # Identificar IDs (Bimer) duplicados
-    key = "ID (Bimer)"
+    # IDs (Bimer) duplicados
+    key_col = "ID (Bimer)"
     counts = (
-        df[key]
-        .where(df[key].astype(str).str.strip() != "", None)
+        df[key_col]
+        .where(df[key_col].astype(str).str.strip() != "", None)
         .dropna()
         .astype(str).str.strip()
         .value_counts()
     )
-    dup_ids = counts[counts > 1].index.tolist()
-    duplicate_ids_count = len(dup_ids)
+    duplicate_ids = counts[counts > 1].index.tolist()
+    duplicate_ids_count = len(duplicate_ids)
 
     moved = created = deleted = 0
     warnings: List[str] = []
 
-    for bimer_id in dup_ids:
-        oc = df.loc[df[key].astype(str).str.strip() == str(bimer_id).strip()].copy()
-        if oc.empty:
+    if verbose:
+        print(f"🔎 IDs duplicados únicos (cross-board): {duplicate_ids_count}")
+
+    for bimer_id in duplicate_ids:
+        occurrences = df.loc[df[key_col].astype(str).str.strip() == str(bimer_id).strip()].copy()
+        if occurrences.empty:
             continue
 
-        boards_presentes = set(oc["Board ID"].unique())
-
-        # 1) Definir/garantir o "sobrevivente" no board Contas
+        boards_present = set(occurrences["Board ID"].unique())
         survivor_id: Optional[str] = None
 
-        if board_contas in boards_presentes:
-            # Já existe no board Contas: escolher de preferência em "Contas a Pagar"
-            oc_contas = oc[oc["Board ID"] == board_contas]
-            if not oc_contas.empty:
-                alvo = oc_contas.loc[oc_contas["ID do Grupo"] == group_contas]
-                if not alvo.empty:
-                    survivor_id = alvo.iloc[0]["ID (Monday)"]
+        # Garantir o sobrevivente em Contas
+        if board_contas in boards_present:
+            occ_contas = occurrences[occurrences["Board ID"] == board_contas]
+            if not occ_contas.empty:
+                in_target = occ_contas.loc[occ_contas["ID do Grupo"] == group_contas]
+                if not in_target.empty:
+                    survivor_id = in_target.iloc[0]["ID (Monday)"]
                 else:
-                    survivor_id = oc_contas.iloc[0]["ID (Monday)"]
+                    survivor_id = occ_contas.iloc[0]["ID (Monday)"]
                     if apply_changes and session is not None:
                         try:
                             _move_to_group(session, survivor_id, group_contas)
@@ -226,32 +237,31 @@ def deduplicate_cross_boards(
                         except Exception as e:
                             warnings.append(f"[{bimer_id}] mover {survivor_id} → {group_contas}: {e}")
         else:
-            # Não existe em Contas → criar 1 item mínimo no Contas
-            item_name, cv = _make_minimal_cv(bimer_id, df_details_optional)
+            # Criar mínimo em Contas
+            item_name, column_values = _make_minimal_cv(bimer_id, df_details_optional)
             if apply_changes and session is not None:
                 try:
-                    survivor_id = _create_item(session, board_contas, group_contas, item_name, cv)
+                    survivor_id = _create_item(session, board_contas, group_contas, item_name, column_values)
                     created += 1
                 except Exception as e:
                     warnings.append(f"[{bimer_id}] criar no board Contas falhou: {e}")
-                    survivor_id = None  # sem sobrevivente não deletar
+                    survivor_id = None
 
         if not survivor_id:
-            # Sem sobrevivente definido, não prossegue deletando para evitar perda
+            # Sem sobrevivente, não arriscar exclusões
             continue
 
-        # 2) Deletar TODAS as outras ocorrências (qualquer board/grupo)
-        to_delete = oc.loc[oc["ID (Monday)"] != survivor_id]
+        # Deletar as demais ocorrências
+        to_delete = occurrences.loc[occurrences["ID (Monday)"] != survivor_id]
         if apply_changes and session is not None and not to_delete.empty:
-            for _, r in to_delete.iterrows():
+            for _, row in to_delete.iterrows():
                 try:
-                    _delete_item(session, r["ID (Monday)"])
+                    _delete_item(session, row["ID (Monday)"])
                     deleted += 1
                 except Exception as e:
-                    warnings.append(f"[{bimer_id}] deletar {r['ID (Monday)']}: {e}")
+                    warnings.append(f"[{bimer_id}] deletar {row['ID (Monday)']}: {e}")
 
-    # Resumo padronizado
-    return {
+    summary = {
         "duplicate_ids_count": int(duplicate_ids_count),
         "moved": int(moved),
         "created": int(created),
@@ -259,3 +269,12 @@ def deduplicate_cross_boards(
         "warnings": warnings,
         "dry_run": (not apply_changes),
     }
+
+    if verbose:
+        print(f"✅ Movidos: {summary['moved']} | ✅ Criados: {summary['created']} | ✅ Deletados: {summary['deleted']}")
+        if summary["warnings"]:
+            print("⚠️ Avisos:")
+            for w in summary["warnings"]:
+                print(" -", w)
+
+    return summary

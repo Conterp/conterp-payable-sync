@@ -16,6 +16,7 @@ from src.core.bimer.enrich_payables import enrich_payables_details
 from src.core.monday.create_new_items import create_monday_items
 from src.utils.find_monday_duplicates import find_monday_duplicates
 from src.core.monday.deduplicate_items import deduplicate_cross_boards
+from src.core.monday.delete_orphans import delete_orphans
 
 
 def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
@@ -119,40 +120,40 @@ def main() -> int:
         print("\n🔟 Enviando novos itens para o Monday...")
         print("   ℹ️ Nada a enviar (df_enriquecido está vazio).")
 
-    # 11) Recarregar Monday e identificar duplicados
+    # 11) Recarregar Monday e identificar duplicados (preview)
     print("\n1️⃣1️⃣ Recarregando itens do Monday e procurando duplicados...")
     df_monday_all, _ = read_targets_and_consolidate()
     print(f"   ✅ Total coletado agora: {len(df_monday_all)} itens.")
-
-    df_duplicados, df_duplicados_view = find_monday_duplicates(df_monday_all, key_col="ID (Bimer)")
+    _, df_duplicados_view = find_monday_duplicates(df_monday_all, key_col="ID (Bimer)")
     if not df_duplicados_view.empty:
         print("\n🔁 Duplicados (visão amigável):")
         print(df_duplicados_view)
     else:
         print("\n🔁 Duplicados: nenhum encontrado.")
 
-    # 12) Deduplicação cross-boards (consolida em Contas a Pagar)
-    print("\n1️⃣2️⃣ Executando deduplicação{}...".format(" (dry-run)" if not True else ""))
-    result = deduplicate_cross_boards(
+    # 12) Deduplicação cross-boards (logs internos)
+    deduplicate_cross_boards(
         df_all_monday=df_monday_all,
         df_details_optional=df_enriquecido if not df_enriquecido.empty else None,
-        apply_changes=True,  # False = simulação; True = aplica
+        apply_changes=True,   # False = dry-run; True = aplica
+        # verbose=True,       # padrão já é True
     )
 
-    # Resumo padronizado
-    print(f"🔎 IDs duplicados únicos (cross-board): {result.get('duplicate_ids_count', 0)}")
-    print(f"✅ Movidos: {result.get('moved', 0)} | ✅ Criados: {result.get('created', 0)} | ✅ Deletados: {result.get('deleted', 0)}")
-    if result.get("warnings"):
-        print("⚠️ Avisos:")
-        for w in result["warnings"]:
-            print(" -", w)
+    # 13) Limpeza de órfãos (logs internos)
+    print("\n1️⃣3️⃣ Excluindo Orfãos do Monday...")
+    delete_orphans(
+        df_monday_all=df_monday_all,
+        df_sem_exclusao=df_sem_exclusao,
+        include_empty_id=True,   # também exclui itens sem "ID (Bimer)"
+        apply_changes=True,      # False = só visualizar; True = excluir
+        target_board_ids=None    # None => usa boards configurados (Contas/Reprogramados)
+        # verbose=True,          # padrão já é True
+    )
 
     # Próximos passos
     print("\n🔜 Próximos passos (em módulos separados):")
-    print("   • Ativar True=True quando quiser aplicar a deduplicação de fato.")
-    print("   • Remover 'órfãos' no Monday, se aplicável.")
-    print("   • Logs/observabilidade e persistência de checkpoints (opcional).")
-
+    print("   • Ajustar apply_changes para simular/efetivar conforme necessário.")
+    print("   • (Opcional) Relatórios/observabilidade e persistência de checkpoints.")
     print("\n🏁 Fluxo principal concluído.\n")
     return 0
 
