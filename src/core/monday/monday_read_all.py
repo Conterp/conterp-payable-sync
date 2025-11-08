@@ -150,7 +150,7 @@ def read_one_board(
     groups = boards[0].get("groups") or []
     group_title_by_id = {g["id"]: g["title"] for g in groups}
 
-    print(f"🗂️ Board: {board_name} (id={board_id})")
+    print(f"🗂️ Board: {board_name}")
     if allowed_group_ids:
         grupos_legiveis = ", ".join(
             f"{group_title_by_id.get(gid, gid)}({gid})" for gid in sorted(allowed_group_ids)

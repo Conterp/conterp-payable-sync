@@ -17,6 +17,7 @@ from src.core.monday.create_new_items import create_monday_items
 from src.utils.find_monday_duplicates import find_monday_duplicates
 from src.core.monday.deduplicate_items import deduplicate_cross_boards
 from src.core.monday.delete_orphans import delete_orphans
+from src.core.monday.decrement_reprogrammed_days import run_reprogrammed_days_maintenance
 
 
 def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
@@ -123,7 +124,7 @@ def main() -> int:
     # 11) Recarregar Monday e identificar duplicados (preview)
     print("\n1️⃣1️⃣ Recarregando itens do Monday e procurando duplicados...")
     df_monday_all, _ = read_targets_and_consolidate()
-    print(f"   ✅ Total coletado agora: {len(df_monday_all)} itens.")
+    print(f"\n✅ Total coletado agora: {len(df_monday_all)} itens.")
     _, df_duplicados_view = find_monday_duplicates(df_monday_all, key_col="ID (Bimer)")
     if not df_duplicados_view.empty:
         print("\n🔁 Duplicados (visão amigável):")
@@ -150,10 +151,54 @@ def main() -> int:
         # verbose=True,          # padrão já é True
     )
 
-    # Próximos passos
-    print("\n🔜 Próximos passos (em módulos separados):")
-    print("   • Ajustar apply_changes para simular/efetivar conforme necessário.")
-    print("   • (Opcional) Relatórios/observabilidade e persistência de checkpoints.")
+    print("\n1️⃣4️⃣ Decrementando 'Dias Reprogramados'...")
+    df_monday_for_upload, reprog_summary = run_reprogrammed_days_maintenance(
+        apply_changes=True,           # False = simulação; True = aplica
+        sleep_between_seconds=0.20,   # respeita limitação de rate
+        allowed_group_ids=None,       # None => usa os grupos de settings
+        verbose=True,                 # logs internos
+        return_dataframe=True,        # 👈 para capturar o DF atualizado
+    )
+
+    # IDs que tinham Dias Reprogramados = 0 (foram excluídos e devem voltar para Contas a Pagar)
+    if "df_zeros_view" in reprog_summary:
+        df_reprog_zeros = reprog_summary["df_zeros_view"]
+        ids_reprog_contas_pagar = (
+            df_reprog_zeros["ID (Bimer)"]
+            .dropna().astype(str).str.strip().unique().tolist()
+           )
+        print(f"🔄 Itens com Dias Reprogramados=0: {len(ids_reprog_contas_pagar)} ID(s)")
+    else:
+        ids_reprog_contas_pagar = []
+        print("ℹ️ Nenhuma linha de 'reprogramados=0' encontrada no resumo.")
+
+
+    # 15 Enriquecer IDs vindos dos reprogramados=0 e criar no Contas a Pagar (evitando duplicar)
+    print("\n1️⃣5️⃣ Enriquecendo e recriando itens vindos dos reprogramados=0...")
+
+    if ids_reprog_contas_pagar:
+        df_enriq_reprog = enrich_payables_details(
+            new_bimer_ids=ids_reprog_contas_pagar,
+            cost_centers_map=cost_centers,
+            max_workers=8,
+        )
+
+        print(f"   📦 Pagamentos enriquecidos: {len(df_enriq_reprog)}")
+
+        if not df_enriq_reprog.empty:
+            _normalize_date_columns_iso(
+                df_enriq_reprog,
+                ["Dt. venc. Original", "Dt. da Realização", "Dt. Reprogramado"],
+            )
+            created_ids_reprog = create_monday_items(df_enriq_reprog)
+            print(f"   ✅ Criados novamente em Contas a Pagar: {len(created_ids_reprog)}")
+        else:
+            print("   ⚠️ Nenhum detalhe retornado do Bimer.")
+    else:
+        print("   ℹ️ Nenhum ID de reprogramado=0 para recriar.")
+
+
+
     print("\n🏁 Fluxo principal concluído.\n")
     return 0
 

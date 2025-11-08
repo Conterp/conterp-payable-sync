@@ -107,8 +107,8 @@ def delete_orphans(
     }
 
     if verbose:
-        print(f"🔎 IDs válidos no Bimer (df_sem_exclusao): {metrics['valid_ids_count']}")
-        print(f"🔎 Itens nos boards alvo: {metrics['items_in_target']}")
+        print(f"🔎 IDs do Bimer: {metrics['valid_ids_count']}")
+        print(f"🔎 IDs no Monday: {metrics['items_in_target']}")
         print(f"❗ Itens órfãos (a excluir): {metrics['orphans_count']}")
 
     if not apply_changes or df_orphans_view.empty:
