@@ -15,8 +15,6 @@ from src.config.settings import (
     GROUPS_CONTAS_JSON,
     get_retry_config,
 )
-from src.core.bimer.enrich_payables import enrich_payables_details
-from src.core.monday.create_new_items import create_monday_items
 
 # ===========================
 # 🔌 Sessão / GraphQL
@@ -68,36 +66,42 @@ mutation ($item_id: ID!) {
 }
 """
 
+
 def _move_to_group(session: requests.Session, item_id: str, group_id: str) -> None:
     _gql(session, _MUT_MOVE_TO_GROUP, {"item_id": str(item_id), "group_id": str(group_id)})
+
 
 def _delete_item(session: requests.Session, item_id: str) -> None:
     _gql(session, _MUT_DELETE_ITEM, {"item_id": str(item_id)})
 
 
 # ===========================
-# 🧹 Deduplicação Global (com enriquecimento total)
+# 🧹 Deduplicação Global (apenas dentro do board Contas a Pagar)
 # ===========================
 def deduplicate_cross_boards(
     df_all_monday: pd.DataFrame,
-    df_details_optional: Optional[pd.DataFrame] = None,
-    cost_centers_map: Optional[dict] = None,
     apply_changes: bool = False,
     verbose: bool = True,
 ) -> Dict[str, object]:
-    """
-    Remove duplicatas intra/inter-board e garante 1 cópia por ID (Bimer),
-    recriando itens completos no board Contas a Pagar se necessário.
-    """
 
     if verbose:
-        print("\n1️⃣2️⃣ Executando deduplicação global{}...".format(" (dry-run)" if not apply_changes else ""))
+        print("\n1️⃣2️⃣ Executando deduplicação no board Contas a Pagar{}...".format(
+            " (dry-run)" if not apply_changes else ""
+        ))
 
     if df_all_monday is None or df_all_monday.empty:
         msg = "DataFrame do Monday vazio — nada a deduplicar."
         if verbose:
             print(f"⚠️ {msg}")
-        return {"duplicate_ids_count": 0, "moved": 0, "created": 0, "deleted": 0, "warnings": [msg], "dry_run": not apply_changes}
+        return {
+            "duplicate_ids_count": 0,
+            "moved": 0,
+            "created": 0,
+            "deleted": 0,
+            "warnings": [msg],
+            "dry_run": not apply_changes,
+            "created_ids_bimer": [],
+        }
 
     board_contas = str(BOARD_CONTAS_A_PAGAR) if BOARD_CONTAS_A_PAGAR else None
     group_contas = GROUPS_CONTAS_JSON[0] if GROUPS_CONTAS_JSON else None
@@ -105,12 +109,20 @@ def deduplicate_cross_boards(
         msg = "Config ausente: BOARD_CONTAS_A_PAGAR e/ou GROUPS_CONTAS_JSON."
         if verbose:
             print(f"⚠️ {msg}")
-        return {"duplicate_ids_count": 0, "moved": 0, "created": 0, "deleted": 0, "warnings": [msg], "dry_run": not apply_changes}
+        return {
+            "duplicate_ids_count": 0,
+            "moved": 0,
+            "created": 0,
+            "deleted": 0,
+            "warnings": [msg],
+            "dry_run": not apply_changes,
+            "created_ids_bimer": [],
+        }
 
     session = _build_monday_session() if apply_changes else None
     df = df_all_monday.copy()
 
-    # Normalização
+    # Normalização de colunas-chave
     for col in ["Board ID", "ID (Monday)", "ID (Bimer)", "ID do Grupo", "Board"]:
         if col in df.columns:
             df[col] = df[col].astype(str).str.strip()
@@ -118,79 +130,75 @@ def deduplicate_cross_boards(
     key_col = "ID (Bimer)"
     df = df[df[key_col].notna() & df[key_col].astype(str).str.strip().ne("")]
 
-    counts = df[key_col].astype(str).value_counts()
+    counts = df[key_col].astype(str).str.strip().value_counts()
     duplicate_ids = counts[counts > 1].index.tolist()
     duplicate_ids_count = len(duplicate_ids)
 
-    moved = created = deleted = 0
+    moved = 0
+    deleted = 0
+    created = 0  # não usamos mais criação, mas mantemos no resumo
     warnings: List[str] = []
+    created_ids_bimer: List[str] = []
 
     if verbose:
         print(f"🔎 IDs duplicados únicos (global): {duplicate_ids_count}")
 
-    all_new_items = []
-
+    # Processa cada ID (Bimer) duplicado
     for bimer_id in duplicate_ids:
-        occurrences = df[df[key_col].astype(str).str.strip() == str(bimer_id).strip()]
+        bimer_id_str = str(bimer_id).strip()
+        occurrences = df[df[key_col].astype(str).str.strip() == bimer_id_str]
         if occurrences.empty:
             continue
 
-        survivor_id = None
+        # Preferência: um item no próprio board Contas a Pagar
         in_contas = occurrences[occurrences["Board ID"] == board_contas]
 
-        # Já existe em Contas? Mantém/move.
         if not in_contas.empty:
             survivor_id = in_contas.iloc[0]["ID (Monday)"]
-            if apply_changes and session is not None:
-                group_now = in_contas.iloc[0].get("ID do Grupo")
-                if group_now != group_contas:
-                    try:
-                        _move_to_group(session, survivor_id, group_contas)
-                        moved += 1
-                    except Exception as e:
-                        warnings.append(f"[{bimer_id}] mover {survivor_id} → {group_contas}: {e}")
+            survivor_group = in_contas.iloc[0].get("ID do Grupo")
         else:
-            # Não existe no Contas → recriar com enriquecimento completo
-            if apply_changes:
+            # Em teoria, com o cenário atual só existe o board de Contas a Pagar.
+            # Caso apareçam linhas de outro board, escolhemos a primeira como sobrevivente,
+            # mas não recriamos nada nem movemos de board.
+            survivor_id = occurrences.iloc[0]["ID (Monday)"]
+            survivor_group = occurrences.iloc[0].get("ID do Grupo")
+            warnings.append(
+                f"[{bimer_id_str}] Não há ocorrência no board Contas a Pagar. "
+                f"Sobrevivente escolhido: item {survivor_id} (board_id={occurrences.iloc[0].get('Board ID')})."
+            )
+
+        # Mover sobrevivente para o grupo padrão, se necessário
+        if apply_changes and session is not None:
+            if survivor_group != group_contas:
                 try:
-                    df_enrich = enrich_payables_details(
-                        new_bimer_ids=[bimer_id],
-                        cost_centers_map=cost_centers_map or {},
-                        max_workers=4,
-                    )
-                    if not df_enrich.empty:
-                        _ = create_monday_items(df_enrich)
-                        created += 1
-                        all_new_items.append(bimer_id)
-                    else:
-                        warnings.append(f"[{bimer_id}] enriquecimento retornou vazio.")
+                    _move_to_group(session, survivor_id, group_contas)
+                    moved += 1
                 except Exception as e:
-                    warnings.append(f"[{bimer_id}] falha ao enriquecer/criar: {e}")
+                    warnings.append(f"[{bimer_id_str}] mover {survivor_id} → {group_contas}: {e}")
 
         # Deletar duplicatas restantes
         if apply_changes and session is not None:
             to_delete = occurrences.loc[occurrences["ID (Monday)"] != survivor_id]
             for _, row in to_delete.iterrows():
+                item_id_del = row["ID (Monday)"]
                 try:
-                    _delete_item(session, row["ID (Monday)"])
+                    _delete_item(session, item_id_del)
                     deleted += 1
                 except Exception as e:
-                    warnings.append(f"[{bimer_id}] deletar {row['ID (Monday)']}: {e}")
+                    warnings.append(f"[{bimer_id_str}] deletar {item_id_del}: {e}")
 
     summary = {
         "duplicate_ids_count": int(duplicate_ids_count),
         "moved": int(moved),
-        "created": int(created),
+        "created": int(created),              # sempre 0 neste cenário
         "deleted": int(deleted),
         "warnings": warnings,
         "dry_run": not apply_changes,
-        "created_ids_bimer": all_new_items,
+        "created_ids_bimer": created_ids_bimer,  # sempre lista vazia
     }
 
     if verbose:
-        print(f"✅ Movidos: {moved} | ✅ Criados: {created} | ✅ Deletados: {deleted}")
-        if all_new_items:
-            print(f"   📦 IDs recriados no Contas a Pagar: {all_new_items}")
+        print(f"✅ Movidos: {moved} | ❌ Deletados: {deleted}")
         if warnings:
             print("⚠️ Avisos:")
             for w in warnings:

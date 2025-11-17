@@ -96,6 +96,7 @@ def delete_orphans(
     verbose: bool = True,
 ) -> Dict[str, Any]:
 
+    # Boards alvo: se não vier nenhum, usa o Contas a Pagar como padrão
     if target_board_ids is None:
         default_targets: List[str] = []
         if BOARD_CONTAS_A_PAGAR:
@@ -133,7 +134,21 @@ def delete_orphans(
     }
 
     if verbose:
-        print(f"🎯 Boards alvo para exclusão de órfãos: {', '.join(map(str, target_board_ids))}")
+        # Tenta pegar o(s) nome(s) dos boards a partir do df_monday_all
+        board_names_log = "desconhecido(s)"
+        if "Board ID" in df_monday_all.columns and "Board" in df_monday_all.columns:
+            mask = df_monday_all["Board ID"].astype(str).isin([str(bid) for bid in target_board_ids])
+            names = (
+                df_monday_all.loc[mask, "Board"]
+                .dropna()
+                .astype(str)
+                .unique()
+                .tolist()
+            )
+            if names:
+                board_names_log = ", ".join(sorted(names))
+
+        print(f"🎯 Board(s) alvo para exclusão de órfãos: {board_names_log}")
         print(f"🔎 IDs do Bimer (vivos): {metrics.get('valid_ids_count', 0)}")
         print(f"🔎 Itens nos boards-alvo: {metrics.get('items_in_target', 0)}")
         print(f"❗ Itens órfãos (a excluir): {metrics.get('orphans_count', 0)}")
