@@ -14,6 +14,7 @@ from src.core.bimer.auth import get_bimer_token
 from src.config.settings import ALTERDATA_BASE_URL, BIMER_TIMEOUT_S
 
 TITULOS_URL = f"{ALTERDATA_BASE_URL.rstrip('/')}/api/titulosAPagar"
+BIMER_PAYABLES_COLUMNS = ["ID", "DataBaixa", "DataExclusao", "DataReferencia", "DataVencimento"]
 
 
 class BimerAPIError(RuntimeError):
@@ -67,6 +68,8 @@ def _extract_rows(items: List[dict]) -> List[dict]:
         "ID":           it.get("Identificador"),
         "DataBaixa":    _to_date_str(it.get("DataBaixa")),
         "DataExclusao": _to_date_str(it.get("DataExclusao")),
+        "DataReferencia": _to_date_str(it.get("DataReferencia")),
+        "DataVencimento": _to_date_str(it.get("DataVencimento")),
     } for it in (items or [])]
 
 
@@ -122,7 +125,7 @@ def fetch_payables(
     total_registros = int(pagination.get("Total", len(first_rows)))
 
     if not fetch_all or total_paginas <= 1:
-        df_first = pd.DataFrame(first_rows, columns=["ID", "DataBaixa", "DataExclusao"])
+        df_first = pd.DataFrame(first_rows, columns=BIMER_PAYABLES_COLUMNS)
         return total_paginas, total_registros, df_first
 
     # 2) Demais páginas (2..N) em lotes paralelos
@@ -142,7 +145,7 @@ def fetch_payables(
                 except Exception as exc:
                     print(f"⚠️ Falha na página {page_number}: {exc}")
 
-    df_all = pd.DataFrame(all_rows, columns=["ID", "DataBaixa", "DataExclusao"])
+    df_all = pd.DataFrame(all_rows, columns=BIMER_PAYABLES_COLUMNS)
     return total_paginas, total_registros, df_all
 
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Caminho base da automação
-cd /opt/automations/conterp-payable-sync
+# cd /opt/automations/conterp-payable-sync # PARA RODAR EM PRODUÇÃO (AWS)
+cd /workspaces/conterp-payable-sync   # PARA RODAR NO CODESPACES
 
 # Define timezone manualmente (Brasil)
 export TZ="America/Sao_Paulo"

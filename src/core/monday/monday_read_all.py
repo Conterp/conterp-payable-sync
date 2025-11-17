@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Dict, List, Tuple, Set
+
 import requests
 import pandas as pd
 from tqdm import tqdm
@@ -14,8 +15,6 @@ from src.config.settings import (
     MONDAY_API_TOKEN,
     BOARD_CONTAS_A_PAGAR,
     GROUPS_CONTAS_JSON,
-    BOARD_REPROGRAMADOS,
-    GROUPS_REPROGRAMADOS_JSON,
     MONDAY_COLS_JSON,
     get_retry_config,
 )
@@ -30,6 +29,7 @@ OUTPUT_COLUMNS = [
     "ID (Bimer)",
     "Dt. da Realização",
     "Dt. de Vencimento",
+    "Dt. venc. Original",   # 👈 nova coluna no DF
 ]
 
 # === Queries GraphQL ===
@@ -61,6 +61,7 @@ query ($board_ids: [ID!], $limit: Int!, $cursor: String) {
 }
 """
 
+
 def build_monday_session() -> requests.Session:
     """Sessão HTTP com retry/backoff para POST (GraphQL)."""
     max_retries, backoff_factor = get_retry_config()
@@ -75,15 +76,20 @@ def build_monday_session() -> requests.Session:
         respect_retry_after_header=True,
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=20, pool_maxsize=20)
+    adapter = HTTPAdapter(
+        max_retries=retry_strategy,
+        pool_connections=20,
+        pool_maxsize=20,
+    )
 
     session = requests.Session()
     session.mount("https://", adapter)
     session.headers.update({
-        "Authorization": MONDAY_API_TOKEN,
+        "Authorization": MONDAY_API_TOKEN or "",
         "Content-Type": "application/json",
     })
     return session
+
 
 def gql_request(session: requests.Session, query: str, variables: Dict) -> Dict:
     """Executa uma query GraphQL no Monday e retorna o dict `data`."""
@@ -96,6 +102,7 @@ def gql_request(session: requests.Session, query: str, variables: Dict) -> Dict:
     if "errors" in data:
         raise RuntimeError(f"GraphQL errors: {data['errors']}")
     return data.get("data") or {}
+
 
 def _extract_col_value(column_values: List[Dict], column_id: str) -> str:
     """
@@ -117,11 +124,6 @@ def _extract_col_value(column_values: List[Dict], column_id: str) -> str:
             return ""
     return ""
 
-def _safe_json(obj_str: str, fallback):
-    try:
-        return json.loads(obj_str) if isinstance(obj_str, str) else fallback
-    except Exception:
-        return fallback
 
 def read_one_board(
     session: requests.Session,
@@ -133,11 +135,13 @@ def read_one_board(
     """
     Lê um board por paginação e retorna DataFrame somente com itens dos grupos indicados.
     """
-    # Mapa de colunas do settings (ID Bimer / datas)
-    cols_map = _safe_json(MONDAY_COLS_JSON, {})
-    col_id_bimer = cols_map.get("id_bimer") or "text_mkw4q0st"
-    col_dt_real  = cols_map.get("dt_realizacao") or "date_mkqy24ca"
-    col_dt_venc  = cols_map.get("dt_venc") or "date_mkqxvzeq"
+    # Mapa de colunas vindo do settings (já é um dict)
+    cols_map = MONDAY_COLS_JSON or {}
+
+    col_id_bimer        = cols_map.get("id_bimer") or "text_mkw4q0st"
+    col_dt_real         = cols_map.get("dt_realizacao") or "date_mkqy24ca"
+    col_dt_venc         = cols_map.get("dt_venc") or "date_mkqxvzeq"
+    col_dt_venc_orig    = cols_map.get("dt_venc_original") or "date_mkxstzk2"  # 👈 nova coluna
 
     # 1) grupos do board
     data_groups = gql_request(session, QUERY_GROUPS, {"board_ids": [board_id]})
@@ -157,7 +161,7 @@ def read_one_board(
         )
         print(f"   Grupos alvo: {grupos_legiveis}")
     else:
-        print(f"   Grupos alvo: TODOS")
+        print("   Grupos alvo: TODOS")
 
     # 2) paginação
     all_rows: List[Dict] = []
@@ -169,7 +173,7 @@ def read_one_board(
             variables = {
                 "board_ids": [board_id],
                 "limit": int(limit_per_page),
-                "cursor": cursor
+                "cursor": cursor,
             }
             data_items = gql_request(session, QUERY_ITEMS_PAGE, variables)
 
@@ -212,6 +216,7 @@ def read_one_board(
                     "ID (Bimer)": _extract_col_value(cvals, col_id_bimer),
                     "Dt. da Realização": _extract_col_value(cvals, col_dt_real),
                     "Dt. de Vencimento": _extract_col_value(cvals, col_dt_venc),
+                    "Dt. venc. Original": _extract_col_value(cvals, col_dt_venc_orig),  # 👈 aqui
                 })
 
             progress.update(1)
@@ -221,18 +226,19 @@ def read_one_board(
     df_board = pd.DataFrame(all_rows, columns=OUTPUT_COLUMNS)
     return df_board
 
+
 def read_targets_and_consolidate() -> Tuple[pd.DataFrame, Set[str]]:
-    
+   
+    if not BOARD_CONTAS_A_PAGAR:
+        print("⚠️ BOARD_CONTAS_A_PAGAR não está configurado. Retornando DF vazio.")
+        df_empty = pd.DataFrame(columns=OUTPUT_COLUMNS)
+        return df_empty, set()
+
     targets = [
         {
             "board_id": int(BOARD_CONTAS_A_PAGAR),
-            "group_ids": set(_safe_json(GROUPS_CONTAS_JSON, [])),
+            "group_ids": set(GROUPS_CONTAS_JSON or []),
             "board_name_hint": "[Py] Contas a Pagar",
-        },
-        {
-            "board_id": int(BOARD_REPROGRAMADOS),
-            "group_ids": set(_safe_json(GROUPS_REPROGRAMADOS_JSON, [])),
-            "board_name_hint": "[Py] Pagamentos Reprogramados",
         },
     ]
 
@@ -265,13 +271,19 @@ def read_targets_and_consolidate() -> Tuple[pd.DataFrame, Set[str]]:
 
     # Set de IDs (Bimer) únicos (não vazios)
     ids_bimer_unicos = set(
-        df_all["ID (Bimer)"].dropna().astype(str).str.strip().loc[lambda s: s.ne("")].tolist()
+        df_all["ID (Bimer)"]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .loc[lambda s: s.ne("")]
+        .tolist()
     )
     return df_all, ids_bimer_unicos
+
 
 if __name__ == "__main__":
     df_monday_existentes, ids_bimer_existentes = read_targets_and_consolidate()
     # preview
-    print(f'\n{df_monday_existentes}')
+    print(f"\n{df_monday_existentes}")
     print(f"✅ Consolidado: {len(df_monday_existentes)} itens de {df_monday_existentes['Board'].nunique()} board(s).")
     print(f"🔎 IDs (Bimer) únicos encontrados: {len(ids_bimer_existentes)}")

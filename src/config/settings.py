@@ -38,13 +38,9 @@ def _json_load(env_value: Optional[str], name: str) -> Any:
 BOARD_CONTAS_A_PAGAR: Optional[int] = (
     int(os.getenv("BOARD_CONTAS_A_PAGAR")) if os.getenv("BOARD_CONTAS_A_PAGAR") else None
 )
-BOARD_REPROGRAMADOS: Optional[int] = (
-    int(os.getenv("BOARD_REPROGRAMADOS")) if os.getenv("BOARD_REPROGRAMADOS") else None
-)
 
 # Groups (arrays JSON)
 GROUPS_CONTAS_JSON: List[str] = _json_load(os.getenv("GROUPS_CONTAS_JSON"), "GROUPS_CONTAS_JSON") or []
-GROUPS_REPROGRAMADOS_JSON: List[str] = _json_load(os.getenv("GROUPS_REPROGRAMADOS_JSON"), "GROUPS_REPROGRAMADOS_JSON") or []
 
 # ===========================
 # 🧩 Monday Columns (Contas)
@@ -123,8 +119,6 @@ def check_required_envs() -> None:
     print(f"• Monday Token: {_mask_token(MONDAY_API_TOKEN)}")
     print(f"• Board Contas a Pagar: {_mask_board_id(BOARD_CONTAS_A_PAGAR)}")
     print(f"• Grupos Contas: {len(GROUPS_CONTAS_JSON)} ids")
-    if BOARD_REPROGRAMADOS is not None:
-        print(f"• Board Reprogramados: {_mask_board_id(BOARD_REPROGRAMADOS)} | Grupos: {len(GROUPS_REPROGRAMADOS_JSON)} ids")
     print(f"• Colunas Monday (mapeadas): {len(MONDAY_COLS_JSON)}")
     print(f"• Retry: max_retries={MAX_RETRIES}, backoff_factor={BACKOFF_FACTOR}")
 

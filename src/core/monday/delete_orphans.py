@@ -13,7 +13,6 @@ from src.config.settings import (
     MONDAY_BASE_URL,
     MONDAY_API_TOKEN,
     BOARD_CONTAS_A_PAGAR,
-    BOARD_REPROGRAMADOS,
     get_retry_config,
 )
 from src.utils.find_monday_orphans import find_monday_orphans
@@ -23,6 +22,10 @@ from src.utils.find_monday_orphans import find_monday_orphans
 # Sessão HTTP com retry
 # ---------------------------
 def _build_monday_session() -> requests.Session:
+    """
+    Cria uma sessão HTTP (requests.Session) com política de retry,
+    usando as configurações globais definidas em settings.
+    """
     max_retries, backoff = get_retry_config()
     retry_strategy = Retry(
         total=max_retries,
@@ -35,7 +38,11 @@ def _build_monday_session() -> requests.Session:
         respect_retry_after_header=True,
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=20, pool_maxsize=20)
+    adapter = HTTPAdapter(
+        max_retries=retry_strategy,
+        pool_connections=20,
+        pool_maxsize=20,
+    )
 
     session = requests.Session()
     session.mount("https://", adapter)
@@ -47,6 +54,9 @@ def _build_monday_session() -> requests.Session:
 
 
 def _gql(session: requests.Session, query: str, variables: dict, timeout: int = 30) -> dict:
+    """
+    Executa uma query/mutation GraphQL simples no endpoint do Monday.
+    """
     payload = {"query": query, "variables": variables}
     resp = session.post(MONDAY_BASE_URL, data=json.dumps(payload), timeout=timeout)
     if resp.status_code != 200:
@@ -68,6 +78,9 @@ mutation ($item_id: ID!) {
 
 
 def _delete_item(session: requests.Session, item_id: str) -> None:
+    """
+    Deleta 1 item no Monday pelo ID.
+    """
     _gql(session, _MUT_DELETE_ITEM, {"item_id": str(item_id)})
 
 
@@ -82,17 +95,30 @@ def delete_orphans(
     apply_changes: bool = False,
     verbose: bool = True,
 ) -> Dict[str, Any]:
-  
-    default_targets = []
-    if BOARD_CONTAS_A_PAGAR:
-        default_targets.append(str(BOARD_CONTAS_A_PAGAR))
-    if BOARD_REPROGRAMADOS:
-        default_targets.append(str(BOARD_REPROGRAMADOS))
 
     if target_board_ids is None:
+        default_targets: List[str] = []
+        if BOARD_CONTAS_A_PAGAR:
+            default_targets.append(str(BOARD_CONTAS_A_PAGAR))
+
         target_board_ids = default_targets
 
+    # Se, por algum motivo, não houver board configurado, não faz nada
+    target_board_ids = list(target_board_ids)
+    if not target_board_ids:
+        if verbose:
+            print("⚠️ Nenhum board alvo definido para exclusão de órfãos. Nada a fazer.")
+        return {
+            "valid_ids_count": 0,
+            "items_in_target": 0,
+            "orphans_count": 0,
+            "deleted": 0,
+            "failures": [],
+        }
+
+    # ---------------------------
     # Descobrir órfãos
+    # ---------------------------
     df_orphans, df_orphans_view, metrics = find_monday_orphans(
         df_monday_all=df_monday_all,
         df_sem_exclusao=df_sem_exclusao,
@@ -107,13 +133,18 @@ def delete_orphans(
     }
 
     if verbose:
-        print(f"🔎 IDs do Bimer: {metrics['valid_ids_count']}")
-        print(f"🔎 IDs no Monday: {metrics['items_in_target']}")
-        print(f"❗ Itens órfãos (a excluir): {metrics['orphans_count']}")
+        print(f"🎯 Boards alvo para exclusão de órfãos: {', '.join(map(str, target_board_ids))}")
+        print(f"🔎 IDs do Bimer (vivos): {metrics.get('valid_ids_count', 0)}")
+        print(f"🔎 Itens nos boards-alvo: {metrics.get('items_in_target', 0)}")
+        print(f"❗ Itens órfãos (a excluir): {metrics.get('orphans_count', 0)}")
 
+    # Se for dry-run ou não houver nada para excluir, apenas reporta e sai
     if not apply_changes or df_orphans_view.empty:
         if verbose:
-            print(f"🗑️ Excluindo órfãos no Monday: {metrics['orphans_count']}it")
+            if not apply_changes:
+                print("🧪 Modo simulação (apply_changes=False): nenhuma exclusão enviada ao Monday.")
+            if df_orphans_view.empty:
+                print("ℹ️ Nenhum órfão encontrado com os critérios atuais.")
             print("✅ Excluídos: 0")
             if result["failures"]:
                 print("⚠️ Falhas (primeiras 30):")
@@ -121,7 +152,9 @@ def delete_orphans(
                     print(" -", msg)
         return result
 
-    # Executa exclusão
+    # ---------------------------
+    # Executa exclusão de fato
+    # ---------------------------
     session = _build_monday_session()
     deleted_ok = 0
     failures: List[str] = []
