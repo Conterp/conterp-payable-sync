@@ -15,15 +15,37 @@ from tqdm import tqdm
 from src.core.bimer.auth import get_bimer_token
 from src.config.settings import ALTERDATA_BASE_URL, BIMER_TIMEOUT_S, get_retry_config
 
+# Endpoint de detalhes do título a pagar
 BIMER_TITULOS_URL = f"{ALTERDATA_BASE_URL.rstrip('/')}/api/titulosApagar"  # ajuste aqui se for 'titulosAPagar'
 
+# Ordem final das colunas que o DF enriquecido deve ter
 ORDERED_COLUMNS: List[str] = [
-    "Numero af","Dt. venc. Programado","Nome da pessoa","Nome curto","Nr. título",
-    "Vl. título (atualizado)","Vl. desconto desmembramento","Vl. PIS x COFINS x CSLL",
-    "Vl. IRRF","Vl. INSS","Vl. ISS","Vl. multa desmembramento","Vl. juros desmembramento",
-    "Vl. líquido","Dt. da Realização","Status","Status Payment","Reprogramar",
-    "Forma de pagamento","Centro(s) de custo","Dt. Reprogramado","Obs","ID",
+    "Numero af",
+    "Dt. venc. Original",      # 👈 NOVA COLUNA (DataReferencia)
+    "Dt. venc. Programado",
+    "Nome da pessoa",
+    "Nome curto",
+    "Nr. título",
+    "Vl. título (atualizado)",
+    "Vl. desconto desmembramento",
+    "Vl. PIS x COFINS x CSLL",
+    "Vl. IRRF",
+    "Vl. INSS",
+    "Vl. ISS",
+    "Vl. multa desmembramento",
+    "Vl. juros desmembramento",
+    "Vl. líquido",
+    "Dt. da Realização",
+    "Status",
+    "Status Payment",
+    "Reprogramar",
+    "Forma de pagamento",
+    "Centro(s) de custo",
+    "Dt. Reprogramado",
+    "Obs",
+    "ID",
 ]
+
 
 def _build_retrying_get_session(access_token: str) -> requests.Session:
     """Sessão HTTP para GET com retry/backoff e pool maior (ideal pro paralelismo)."""
@@ -39,13 +61,18 @@ def _build_retrying_get_session(access_token: str) -> requests.Session:
         respect_retry_after_header=True,
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=50, pool_maxsize=50)
+    adapter = HTTPAdapter(
+        max_retries=retry_strategy,
+        pool_connections=50,
+        pool_maxsize=50,
+    )
 
     session = requests.Session()
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     session.headers.update({"Authorization": f"Bearer {access_token}"})
     return session
+
 
 def _to_date_str(value):
     if value is None or value == "":
@@ -54,11 +81,14 @@ def _to_date_str(value):
         try:
             return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
         except Exception:
+            # "2024-01-05T00:00:00" -> "2024-01-05"
             if "T" in value and len(value.split("T")[0]) == 10:
                 return value.split("T")[0]
+            # já vem "YYYY-MM-DD..."
             if len(value) >= 10 and value[4] == "-" and value[7] == "-":
                 return value[:10]
     return str(value)
+
 
 def _extract_af_or_rq_number(observacao: str) -> str:
     if not observacao:
@@ -70,6 +100,7 @@ def _extract_af_or_rq_number(observacao: str) -> str:
     if match_rq:
         return match_rq.group(0).upper()
     return "Sem AF"
+
 
 def _cost_center_label(item_list: list, cc_map: Dict[str, str]) -> str:
     names: List[str] = []
@@ -83,13 +114,23 @@ def _cost_center_label(item_list: list, cc_map: Dict[str, str]) -> str:
         return "Diversos centros de custo"
     return unique_names[0] if unique_names else ""
 
+
 def _numeric_part(desmembramento: dict | None) -> float:
     try:
         return round(float((desmembramento or {}).get("Valor") or 0), 2)
     except Exception:
         return 0.0
 
-def _fetch_one_detail(session: requests.Session, titulo_id: str, cc_map: Dict[str, str]) -> dict | None:
+
+def _fetch_one_detail(
+    session: requests.Session,
+    titulo_id: str,
+    cc_map: Dict[str, str],
+) -> dict | None:
+    """
+    Busca os detalhes de 1 título no Bimer e monta o dicionário com as colunas
+    que o DF enriquecido precisa ter.
+    """
     detail_url = f"{BIMER_TITULOS_URL}/{titulo_id}"
     try:
         response = session.get(detail_url, timeout=(BIMER_TIMEOUT_S, BIMER_TIMEOUT_S))
@@ -114,11 +155,16 @@ def _fetch_one_detail(session: requests.Session, titulo_id: str, cc_map: Dict[st
 
     obj = objetos[0]
 
+    # ---------------------------
+    # Campos básicos do Bimer
+    # ---------------------------
     sent_to_name = obj.get("Descricao", "") or ""
     short_name = " ".join(sent_to_name.split()[:2]) if sent_to_name else ""
 
-    due_date   = _to_date_str(obj.get("DataVencimento"))
-    baixa_date = _to_date_str(obj.get("DataBaixa"))
+    # Datas Bimer -> strings ISO (YYYY-MM-DD)
+    due_date      = _to_date_str(obj.get("DataVencimento"))   # vencimento programado
+    baixa_date    = _to_date_str(obj.get("DataBaixa"))
+    ref_date      = _to_date_str(obj.get("DataReferencia"))   # 👈 vencimento "original"
 
     forma_pagamento = (obj.get("FormaPagamento") or {}).get("Nome") or ""
     status_admin    = ((obj.get("SituacaoAdministrativa") or {}).get("Nome") or "").strip()
@@ -142,8 +188,12 @@ def _fetch_one_detail(session: requests.Session, titulo_id: str, cc_map: Dict[st
     numero_titulo = obj.get("Numero") or ""
     payment_id    = obj.get("Identificador") or ""
 
+    # ---------------------------
+    # Dicionário final (1 linha)
+    # ---------------------------
     return {
         "Numero af":                    numero_af,
+        "Dt. venc. Original":           ref_date or "",   # 👈 NOVO CAMPO (DataReferencia)
         "Dt. venc. Programado":         due_date,
         "Nome da pessoa":               sent_to_name,
         "Nome curto":                   short_name,
@@ -168,12 +218,16 @@ def _fetch_one_detail(session: requests.Session, titulo_id: str, cc_map: Dict[st
         "ID":                           payment_id,
     }
 
+
 def enrich_payables_details(
     new_bimer_ids: Iterable[str],
     cost_centers_map: Dict[str, str],
     max_workers: int = 8,
 ) -> pd.DataFrame:
-    
+    """
+    Enriquece uma lista de IDs do Bimer com detalhes completos (titulosAPagar)
+    e retorna um DataFrame com as colunas na ordem esperada em ORDERED_COLUMNS.
+    """
     access_token = get_bimer_token()
     session = _build_retrying_get_session(access_token)
 
@@ -187,7 +241,12 @@ def enrich_payables_details(
             executor.submit(_fetch_one_detail, session, titulo_id, cost_centers_map): titulo_id
             for titulo_id in unique_ids
         }
-        for future in tqdm(as_completed(future_by_id), total=len(future_by_id), desc="📥 Buscando detalhes (Bimer)", unit="título"):
+        for future in tqdm(
+            as_completed(future_by_id),
+            total=len(future_by_id),
+            desc="📥 Buscando detalhes (Bimer)",
+            unit="título",
+        ):
             titulo_id = future_by_id[future]
             try:
                 row = future.result()
@@ -197,21 +256,31 @@ def enrich_payables_details(
                 print(f"⚠️ Falha ao detalhar ID {titulo_id}: {exc}")
 
     df_details = pd.DataFrame(rows)
+
+    # Garante que todas as colunas da ordem desejada existam
     for col in ORDERED_COLUMNS:
         if col not in df_details.columns:
             df_details[col] = ""
     df_details = df_details[ORDERED_COLUMNS].copy()
 
+    # Normalização numérica
     numeric_cols = [
-        "Vl. título (atualizado)", "Vl. desconto desmembramento", "Vl. PIS x COFINS x CSLL",
-        "Vl. IRRF", "Vl. INSS", "Vl. ISS", "Vl. multa desmembramento",
-        "Vl. juros desmembramento", "Vl. líquido",
+        "Vl. título (atualizado)",
+        "Vl. desconto desmembramento",
+        "Vl. PIS x COFINS x CSLL",
+        "Vl. IRRF",
+        "Vl. INSS",
+        "Vl. ISS",
+        "Vl. multa desmembramento",
+        "Vl. juros desmembramento",
+        "Vl. líquido",
     ]
     for col in numeric_cols:
         if col in df_details.columns:
             df_details[col] = pd.to_numeric(df_details[col], errors="coerce")
 
     return df_details
+
 
 if __name__ == "__main__":
     # Exemplo rápido (substitua pelos seus dados reais):

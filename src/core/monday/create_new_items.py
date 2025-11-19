@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Dict, Optional, Iterable, List
+from typing import Dict, Optional, List
 
 import pandas as pd
 import requests
@@ -18,21 +18,33 @@ from src.config.settings import (
     get_retry_config,
 )
 
+
 def _build_monday_session() -> requests.Session:
     max_retries, backoff = get_retry_config()
     retry_strategy = Retry(
-        total=max_retries, connect=max_retries, read=max_retries, status=max_retries,
+        total=max_retries,
+        connect=max_retries,
+        read=max_retries,
+        status=max_retries,
         backoff_factor=backoff,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods={"POST"},
         respect_retry_after_header=True,
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=20, pool_maxsize=20)
+    adapter = HTTPAdapter(
+        max_retries=retry_strategy,
+        pool_connections=20,
+        pool_maxsize=20,
+    )
     s = requests.Session()
     s.mount("https://", adapter)
-    s.headers.update({"Authorization": MONDAY_API_TOKEN or "", "Content-Type": "application/json"})
+    s.headers.update({
+        "Authorization": MONDAY_API_TOKEN or "",
+        "Content-Type": "application/json",
+    })
     return s
+
 
 # IDs exatos das colunas no board
 COLUMN_ID_MAP: Dict[str, str] = {
@@ -42,7 +54,8 @@ COLUMN_ID_MAP: Dict[str, str] = {
     "Nr. título": "text_mkqxeyf3",
     "Obs": "text_mksxeb57",
     "ID": "text_mkw4q0st",
-    # dates (apenas estes dois; NÃO enviar 'Dt. da Realização')
+    # dates (NÃO enviar 'Dt. da Realização')
+    "Dt. venc. Original": "date_mkxstzk2",
     "Dt. venc. Programado": "date_mkqxvzeq",
     "Dt. Reprogramado": "date_mksyqn1m",
     # numbers
@@ -61,16 +74,20 @@ COLUMN_ID_MAP: Dict[str, str] = {
     # name é enviado via item_name
 }
 
+
 def _is_blank(v) -> bool:
     if v is None:
         return True
     s = str(v).strip()
     return s == "" or s.lower() in {"nan", "nat", "none"}
 
+
 def _date_value(v):
     if _is_blank(v):
         return None
+    # Monday espera {"date": "YYYY-MM-DD"}
     return {"date": str(v)[:10]}
+
 
 def _number_value(v):
     if _is_blank(v):
@@ -79,6 +96,7 @@ def _number_value(v):
         return float(v)
     s = str(v).strip()
     try:
+        # Trata casos tipo '1.234,56' ou '1234,56'
         if "," in s and s.count(",") == 1 and s.count(".") > 1:
             s = s.replace(".", "").replace(",", ".")
         else:
@@ -87,15 +105,18 @@ def _number_value(v):
     except Exception:
         return None
 
+
 def _dropdown_value(v):
     if _is_blank(v):
         return None
     return {"labels": [str(v).strip()]}
 
+
 def _text_value(v):
     if _is_blank(v):
         return None
     return str(v)
+
 
 _CREATE_ITEM_MUTATION = """
 mutation ($board_id: ID!, $group_id: String!, $item_name: String!, $column_values: JSON!) {
@@ -105,7 +126,15 @@ mutation ($board_id: ID!, $group_id: String!, $item_name: String!, $column_value
 }
 """
 
-def _create_item_request(session: requests.Session, board_id, group_id: str, item_name: str, column_values: Dict, timeout: int = 30) -> str:
+
+def _create_item_request(
+    session: requests.Session,
+    board_id,
+    group_id: str,
+    item_name: str,
+    column_values: Dict,
+    timeout: int = 30,
+) -> str:
     variables = {
         "board_id": str(board_id),
         "group_id": group_id,
@@ -121,10 +150,35 @@ def _create_item_request(session: requests.Session, board_id, group_id: str, ite
         raise RuntimeError(f"GraphQL error: {data['errors']}")
     return str(data["data"]["create_item"]["id"])
 
+
 def _build_column_values_from_record(rec: Dict) -> Dict[str, object]:
+    """
+    Monta o dict column_values a partir de um registro do DataFrame
+    (linha do df_enriquecido).
+
+    Regras importantes:
+    - "Dt. venc. Original":
+        usa, na ordem:
+          rec["Dt. venc. Original"]  (se existir)
+          rec["DataReferencia"]
+          rec["Data Referencia"]
+          rec["Data Referência"]
+          rec["Data Refer\u00eancia"]
+          rec["Data_Referencia"]
+    - "Dt. venc. Programado":
+        usa, na ordem:
+          rec["Dt. venc. Programado"]
+          rec["DataVencimento"]
+          rec["Data Vencimento"]
+          rec["Dt. de Vencimento"]
+          rec["Vencimento"]
+    - "Dt. Reprogramado": usa o campo com exatamente esse nome, se existir.
+    """
     cv: Dict[str, object] = {}
 
-    # textos
+    # --------------------
+    # Textos
+    # --------------------
     for col in ["Nome da pessoa", "Nome curto", "Nr. título", "Obs", "ID"]:
         col_id = COLUMN_ID_MAP.get(col)
         if not col_id:
@@ -133,17 +187,57 @@ def _build_column_values_from_record(rec: Dict) -> Dict[str, object]:
         if val is not None:
             cv[col_id] = val
 
-    # datas — somente as permitidas
-    for col in ["Dt. venc. Programado", "Dt. Reprogramado"]:
-        col_id = COLUMN_ID_MAP.get(col)
-        if not col_id:
-            continue
-        val = _date_value(rec.get(col))
-        if val:
-            cv[col_id] = val
-    # NÃO enviar "Dt. da Realização" (fica vazio no Monday)
+    # --------------------
+    # Datas (sem "Dt. da Realização")
+    # --------------------
+    # 1) Dt. venc. Original
+    col_id_orig = COLUMN_ID_MAP.get("Dt. venc. Original")
+    if col_id_orig:
+        raw_orig = None
+        for key in [
+            "Dt. venc. Original",
+            "DataReferencia",
+            "Data Referencia",
+            "Data Referência",
+            "Data Refer\u00eancia",
+            "Data_Referencia",
+        ]:
+            if key in rec and not _is_blank(rec.get(key)):
+                raw_orig = rec.get(key)
+                break
+        val_orig = _date_value(raw_orig)
+        if val_orig:
+            cv[col_id_orig] = val_orig
 
-    # números
+    # 2) Dt. venc. Programado
+    col_id_prog = COLUMN_ID_MAP.get("Dt. venc. Programado")
+    if col_id_prog:
+        raw_prog = None
+        for key in [
+            "Dt. venc. Programado",
+            "DataVencimento",
+            "Data Vencimento",
+            "Dt. de Vencimento",
+            "Vencimento",
+        ]:
+            if key in rec and not _is_blank(rec.get(key)):
+                raw_prog = rec.get(key)
+                break
+        val_prog = _date_value(raw_prog)
+        if val_prog:
+            cv[col_id_prog] = val_prog
+
+    # 3) Dt. Reprogramado (sem fallback, mesma regra de antes)
+    col_id_reprog = COLUMN_ID_MAP.get("Dt. Reprogramado")
+    if col_id_reprog:
+        raw_reprog = rec.get("Dt. Reprogramado")
+        val_reprog = _date_value(raw_reprog)
+        if val_reprog:
+            cv[col_id_reprog] = val_reprog
+
+    # --------------------
+    # Números
+    # --------------------
     for col in [
         "Vl. título (atualizado)",
         "Vl. desconto desmembramento",
@@ -162,7 +256,9 @@ def _build_column_values_from_record(rec: Dict) -> Dict[str, object]:
         if val is not None:
             cv[col_id] = val
 
-    # dropdowns
+    # --------------------
+    # Dropdowns
+    # --------------------
     for col in ["Forma de pagamento", "Centro(s) de custo"]:
         col_id = COLUMN_ID_MAP.get(col)
         if not col_id:
@@ -172,6 +268,7 @@ def _build_column_values_from_record(rec: Dict) -> Dict[str, object]:
             cv[col_id] = val
 
     return cv
+
 
 def create_monday_items(
     df_enriquecido: pd.DataFrame,
@@ -198,12 +295,20 @@ def create_monday_items(
 
     records: List[Dict] = df_enriquecido.to_dict(orient="records")
 
-    for idx, rec in tqdm(enumerate(records, start=1), total=len(records), desc="⬆️ Enviando para Monday", unit="item"):
+    for idx, rec in tqdm(
+        enumerate(records, start=1),
+        total=len(records),
+        desc="⬆️ Enviando para Monday",
+        unit="item",
+    ):
         item_name = str(rec.get(item_name_col, "")).strip() or f"Pagamento {rec.get('ID','')}".strip()
         try:
             column_values = _build_column_values_from_record(rec)
             if debug_first_n and idx <= debug_first_n:
-                print(f"[DEBUG] item_name={item_name} column_values={json.dumps(column_values, ensure_ascii=False)}")
+                print(f"[DEBUG] item_name={item_name}")
+                print(f"[DEBUG] raw DataReferencia={rec.get('DataReferencia')}")
+                print(f"[DEBUG] raw Dt. venc. Original={rec.get('Dt. venc. Original')}")
+                print(f"[DEBUG] column_values={json.dumps(column_values, ensure_ascii=False)}")
 
             mid = _create_item_request(
                 session=session,
@@ -219,6 +324,7 @@ def create_monday_items(
 
     print(f"✅ Criados no Monday: {len(created_ids)} itens")
     return created_ids
+
 
 if __name__ == "__main__":
     print("✅ Esse módulo deve ser chamado pelo fluxo principal (src.main).")

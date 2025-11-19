@@ -7,7 +7,8 @@ cd /workspaces/conterp-payable-sync   # PARA RODAR NO CODESPACES
 export TZ="America/Sao_Paulo"
 
 # Gera nome do log com data/hora atual
-LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log"
+# LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log" # PARA RODAR EM PRODUÇÃO (AWS)
+LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log"  # PARA RODAR NO CODESPACES
 
 # Executa a automação e salva o log
 /usr/bin/docker compose up --build --abort-on-container-exit > "$LOG_FILE" 2>&1

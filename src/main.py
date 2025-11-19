@@ -17,6 +17,9 @@ from src.core.monday.create_new_items import create_monday_items
 from src.utils.find_monday_duplicates import find_monday_duplicates
 from src.core.monday.deduplicate_items import deduplicate_cross_boards
 from src.core.monday.delete_orphans import delete_orphans
+from src.utils.compare_bimer_monday_dates import compare_bimer_monday_dates
+from src.core.monday.sync_due_dates import sync_due_dates_from_diff
+
 
 def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
     for col in columns:
@@ -31,7 +34,7 @@ def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
 
 
 def main() -> int:
-    print("\n🚀 Iniciando automação CONTERP PAID SYNC\n")
+    print("\n🚀 Iniciando automação CONTERP PAYABLE SYNC\n")
 
     # 1) Sanity check das variáveis de ambiente
     print("1️⃣  Validando variáveis de ambiente...")
@@ -106,6 +109,8 @@ def main() -> int:
                 ["Dt. venc. Original", "Dt. da Realização", "Dt. Reprogramado"],
             )
             print(df_enriquecido)
+
+        
     else:
         df_enriquecido = pd.DataFrame()
         print("   ℹ️ Não há novos IDs para enriquecer.")
@@ -147,6 +152,37 @@ def main() -> int:
         target_board_ids=None    # None => usa boards configurados (Contas/Reprogramados)
         # verbose=True,          # padrão já é True
     )
+
+    # 14) Comparação de datas Bimer x Monday (DataReferencia / DataVencimento)
+    print("\n1️⃣4️⃣ Comparando datas de vencimento entre Bimer e Monday...")
+
+    # Recarrega snapshot atualizado do Monday para a comparação de datas
+    df_monday_for_dates, _ = read_targets_and_consolidate()
+    df_diff_dates = compare_bimer_monday_dates(
+        df_bimer=df_sem_exclusao,        # Bimer (sem baixa/sem exclusão) com DataReferencia / DataVencimento
+        df_monday=df_monday_for_dates,   # Monday com Dt. venc. Original / Dt. de Vencimento
+    )
+    
+    print(f"🔍 Registros com datas diferentes: {len(df_diff_dates)}")
+    if not df_diff_dates.empty:
+        print(df_diff_dates)
+
+
+        # 15) Sincronizar datas (deletar desatualizados e recriar com dados do Bimer)
+    print("\n1️⃣5️⃣ Aplicando sincronização de datas (Bimer → Monday)...")
+
+    sync_summary = sync_due_dates_from_diff(
+        df_diff_dates=df_diff_dates,
+        cost_centers_map=cost_centers,
+        apply_changes=True,   # se quiser testar primeiro, coloque False
+        verbose=True,
+    )
+
+    print("📊 Resumo da sincronização de datas:")
+    print(f"• Linhas com diferença: {sync_summary['diff_rows']}")
+    print(f"• IDs (Bimer) distintos atualizados: {sync_summary['bimer_ids_count']}")
+    print(f"• Itens deletados no Monday: {sync_summary['monday_ids_deleted']}")
+    print(f"• Itens recriados no Monday: {sync_summary['created_count']}")
 
 
     print("\n🏁 Fluxo principal concluído.\n")
