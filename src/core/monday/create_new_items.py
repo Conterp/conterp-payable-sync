@@ -152,28 +152,7 @@ def _create_item_request(
 
 
 def _build_column_values_from_record(rec: Dict) -> Dict[str, object]:
-    """
-    Monta o dict column_values a partir de um registro do DataFrame
-    (linha do df_enriquecido).
 
-    Regras importantes:
-    - "Dt. venc. Original":
-        usa, na ordem:
-          rec["Dt. venc. Original"]  (se existir)
-          rec["DataReferencia"]
-          rec["Data Referencia"]
-          rec["Data Referência"]
-          rec["Data Refer\u00eancia"]
-          rec["Data_Referencia"]
-    - "Dt. venc. Programado":
-        usa, na ordem:
-          rec["Dt. venc. Programado"]
-          rec["DataVencimento"]
-          rec["Data Vencimento"]
-          rec["Dt. de Vencimento"]
-          rec["Vencimento"]
-    - "Dt. Reprogramado": usa o campo com exatamente esse nome, se existir.
-    """
     cv: Dict[str, object] = {}
 
     # --------------------

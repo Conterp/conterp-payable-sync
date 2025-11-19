@@ -1,14 +1,13 @@
 #!/bin/bash
 # Caminho base da automação
-# cd /opt/automations/conterp-payable-sync # PARA RODAR EM PRODUÇÃO (AWS)
-cd /workspaces/conterp-payable-sync   # PARA RODAR NO CODESPACES
+cd /opt/automations/conterp-payable-sync # PARA RODAR EM PRODUÇÃO (AWS)
+# cd /workspaces/conterp-payable-sync   # PARA RODAR NO CODESPACES
 
 # Define timezone manualmente (Brasil)
 export TZ="America/Sao_Paulo"
 
 # Gera nome do log com data/hora atual
-# LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log" # PARA RODAR EM PRODUÇÃO (AWS)
-LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log"  # PARA RODAR NO CODESPACES
+LOG_FILE="logs/cron_$(date '+%Y-%m-%d_%H-%M').log" # PARA RODAR EM PRODUÇÃO (AWS)
 
 # Executa a automação e salva o log
 /usr/bin/docker compose up --build --abort-on-container-exit > "$LOG_FILE" 2>&1

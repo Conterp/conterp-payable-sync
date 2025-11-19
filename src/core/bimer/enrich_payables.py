@@ -21,7 +21,7 @@ BIMER_TITULOS_URL = f"{ALTERDATA_BASE_URL.rstrip('/')}/api/titulosApagar"  # aju
 # Ordem final das colunas que o DF enriquecido deve ter
 ORDERED_COLUMNS: List[str] = [
     "Numero af",
-    "Dt. venc. Original",      # 👈 NOVA COLUNA (DataReferencia)
+    "Dt. venc. Original",      
     "Dt. venc. Programado",
     "Nome da pessoa",
     "Nome curto",
@@ -164,7 +164,7 @@ def _fetch_one_detail(
     # Datas Bimer -> strings ISO (YYYY-MM-DD)
     due_date      = _to_date_str(obj.get("DataVencimento"))   # vencimento programado
     baixa_date    = _to_date_str(obj.get("DataBaixa"))
-    ref_date      = _to_date_str(obj.get("DataReferencia"))   # 👈 vencimento "original"
+    ref_date      = _to_date_str(obj.get("DataReferencia"))   # data de referência
 
     forma_pagamento = (obj.get("FormaPagamento") or {}).get("Nome") or ""
     status_admin    = ((obj.get("SituacaoAdministrativa") or {}).get("Nome") or "").strip()
@@ -193,7 +193,7 @@ def _fetch_one_detail(
     # ---------------------------
     return {
         "Numero af":                    numero_af,
-        "Dt. venc. Original":           ref_date or "",   # 👈 NOVO CAMPO (DataReferencia)
+        "Dt. venc. Original":           ref_date or "",   
         "Dt. venc. Programado":         due_date,
         "Nome da pessoa":               sent_to_name,
         "Nome curto":                   short_name,
