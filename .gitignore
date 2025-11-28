@@ -23,6 +23,7 @@ ENV/
 # ============================
 .env
 secrets.json
+src/config/original_due_dates.py
 
 # ============================
 # 🧰 IDEs / editores

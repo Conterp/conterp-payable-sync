@@ -15,6 +15,11 @@ from src.config.settings import (
 )
 from src.core.bimer.enrich_payables import enrich_payables_details
 from src.core.monday.create_new_items import create_monday_items
+from src.config.original_due_dates import ORIGINAL_DUE_DATES
+
+
+# IDs do Bimer que têm vencimento original protegido via config
+PROTECTED_ORIGINAL_IDS = {str(k).strip() for k in ORIGINAL_DUE_DATES.keys()}
 
 
 # ===========================
@@ -82,6 +87,33 @@ def _normalize_date_columns_iso(df: pd.DataFrame, columns: list[str]) -> None:
 
 
 # ===========================
+# 🔒 Aplicar datas originais protegidas (config)
+# ===========================
+def _apply_protected_original_due_dates(df: pd.DataFrame) -> pd.DataFrame:
+    if not ORIGINAL_DUE_DATES:
+        return df
+
+    # Garante que existam as colunas necessárias
+    if "ID" not in df.columns or "Dt. venc. Original" not in df.columns:
+        return df
+
+    df = df.copy()
+    df["ID"] = df["ID"].astype(str).str.strip()
+
+    def _fix(row):
+        bid = row.get("ID", "").strip()
+        if bid in ORIGINAL_DUE_DATES:
+            configured = (ORIGINAL_DUE_DATES.get(bid) or "").strip()
+            if configured:
+                # mantém só a parte YYYY-MM-DD, caso venha com hora
+                return configured[:10]
+        return row.get("Dt. venc. Original", "")
+
+    df["Dt. venc. Original"] = df.apply(_fix, axis=1)
+    return df
+
+
+# ===========================
 # 🔄 Sincronizar datas (deletar + recriar)
 # ===========================
 def sync_due_dates_from_diff(
@@ -109,6 +141,51 @@ def sync_due_dates_from_diff(
     for col_needed in ["ID (Bimer)", "ID (Monday)"]:
         if col_needed not in df_diff_dates.columns:
             raise ValueError(f"df_diff_dates deve conter a coluna '{col_needed}'")
+
+    # ===========================
+    # 🔎 Filtro especial para IDs protegidos
+    # ===========================
+    # Para IDs que estão em PROTECTED_ORIGINAL_IDS:
+    #   - ignoramos diferença APENAS na data original
+    #   - mas continuamos sincronizando se a data de vencimento programado mudou.
+    if (
+        PROTECTED_ORIGINAL_IDS
+        and "ref_equal" in df_diff_dates.columns
+        and "venc_equal" in df_diff_dates.columns
+    ):
+        df = df_diff_dates.copy()
+        df["ID (Bimer)"] = df["ID (Bimer)"].astype(str).str.strip()
+
+        mask_protected = df["ID (Bimer)"].isin(PROTECTED_ORIGINAL_IDS)
+
+        total_before = len(df)
+
+        # Mantém:
+        # - todos que NÃO são protegidos
+        # - e, dos protegidos, APENAS onde vencimento programado está diferente
+        df = df.loc[~mask_protected | (~df["venc_equal"])].copy()
+
+        if verbose:
+            total_after = len(df)
+            print(
+                f"   🔒 Filtro IDs protegidos: {total_before} → {total_after} linhas "
+                "(para protegidos, só considera diferença em vencimento programado)."
+            )
+
+        df_diff_dates = df
+
+        if df_diff_dates.empty:
+            if verbose:
+                print("ℹ️ Após aplicar filtro de IDs protegidos, não há mais linhas para sincronizar.")
+            return {
+                "diff_rows": 0,
+                "bimer_ids_count": 0,
+                "monday_ids_deleted": 0,
+                "delete_failures": [],
+                "created_count": 0,
+                "created_ids": [],
+                "dry_run": not apply_changes,
+            }
 
     # IDs únicos do Bimer (para enriquecer) e do Monday (para deletar)
     ids_bimer = (
@@ -198,6 +275,9 @@ def sync_due_dates_from_diff(
             "created_ids": [],
             "dry_run": False,
         }
+
+    # 🔒 Aplica proteção de Dt. venc. Original para IDs configurados
+    df_enriq = _apply_protected_original_due_dates(df_enriq)
 
     # Normalizar datas principais (mesma lógica do main)
     _normalize_date_columns_iso(
