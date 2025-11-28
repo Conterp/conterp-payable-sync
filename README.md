@@ -1,6 +1,6 @@
 # 💸 Conterp Payable Sync
 
-> Integração automatizada entre **Alterdata (Bimer)** e **Monday.com**, para sincronizar **Contas a Pagar**, incluindo atualizações de Datas de Vencimento Original e Datas de Vencimento Programado, sem duplicidades e com rastreabilidade.
+> Integração automatizada entre **Alterdata (Bimer)** e **Monday.com**, para sincronizar **Contas a Pagar**, incluindo atualizações de **Datas de Vencimento Original** e **Datas de Vencimento Programado**, sem duplicidades, com proteção para títulos legados e rastreabilidade.
 
 ---
 
@@ -12,6 +12,7 @@ O **Conterp Payable Sync** conecta o sistema financeiro **Bimer (Alterdata)** ao
 - Deduplicação de registros dentro do board **[Py] Contas a Pagar**  
 - Limpeza de itens órfãos e inválidos  
 - Comparação e **sincronização das datas de vencimento programado e datas de vencimento original** entre Bimer e Monday  
+- **Proteção das datas de vencimento original de títulos legados**, usando um dicionário local de configuração
 
 > 🔎 O antigo board de **Pagamentos Reprogramados** foi descontinuado.  
 > Não há mais decremento automático de “Dias Reprogramados” nem uso desse board na automação.
@@ -27,7 +28,9 @@ A automação opera com **regras idempotentes**, garantindo consistência, confi
 - 🧹 **Limpeza de dados órfãos e inválidos** a cada execução  
 - 🧠 **Deduplicação de itens** dentro do board **Contas a Pagar**  
 - 📅 **Comparação e sincronização de Datas de Vencimento Programado**  
-  - Se a data no Monday estiver diferente da data no Bimer para aquele pagamento, a automação considera o **Bimer como fonte da verdade** e atualiza o Monday com a data do Bimer.  
+  - Se a data no Monday estiver diferente da data no Bimer para aquele pagamento, a automação considera o **Bimer como fonte da verdade** para **vencimento programado** e atualiza o Monday com a data do Bimer.  
+- 🛡️ **Proteção de Datas de Vencimento Original para títulos legados**  
+  - Para um conjunto de pagamentos específicos, a **Dt. venc. Original no Monday é sempre lida de um dicionário local** (configuração) e **não é sobrescrita pelo Bimer**, mesmo que a `DataReferencia` mude.  
 - 📊 **Progresso em tempo real** com `tqdm`  
 - 🐳 **Execução isolada com Docker**  
 - ⏰ **Agendamento automático via cron** (produção em AWS/EC2)  
@@ -42,27 +45,77 @@ A automação faz **duas coisas importantes** em relação às datas:
 1. **Compara datas Bimer x Monday**  
    - Lê as datas de vencimento no Bimer (via API).  
    - Lê as datas correspondentes no Monday.  
-   - Quando encontra diferenças, registra isso e segue para o passo de sincronização.
+   - Quando encontra diferenças, registra isso em um `DataFrame` de diferenças e segue para o passo de sincronização.
 
 2. **Sincroniza as datas (Bimer → Monday)**  
-   - Para cada pagamento com divergência de data, o Bimer é tratado como **fonte de verdade**.  
-   - A data que está no Bimer é aplicada no Monday (o item desatualizado é ajustado de acordo com a lógica da automação, por exemplo, recriação com a data correta).
+   - Para cada pagamento com divergência de data, o Bimer é tratado como **fonte de verdade para a data de vencimento programado**.  
+   - O item desatualizado no Monday é removido e recriado com base nos dados do Bimer, **respeitando a regra especial de proteção da data de vencimento original para títulos legados**.
 
 ### Importante: “Dt. venc. Original” x “Data de Referência” no Bimer
 
-No Monday, a coluna **“Dt. venc. Original”** está sendo preenchida a partir do campo **`DataReferencia`** da API do Bimer, porque:
+No Monday, a coluna **“Dt. venc. Original”** é alimentada a partir do campo **`DataReferencia`** da API do Bimer, com a seguinte regra:
 
-- A API **não expõe** diretamente o mesmo campo de “Data de Vencimento Original” que o financeiro vê na interface.  
-- O que temos via API é a **`DataReferencia`**, e é esse campo que a automação usa.
+- A API **não expõe diretamente** o mesmo campo de “Data de Vencimento Original” que o financeiro vê na interface.  
+- O que temos via API é a **`DataReferencia`**, e é esse campo que a automação usa como **base para o vencimento original**, **para títulos novos**.
 
 Isso significa:
 
-- Se o financeiro quer que o **“Dt. venc. Original” no Monday** reflita a **data de vencimento original do Bimer**, é importante que a equipe:
-  - **Mantenha a `DataReferencia` igual à data de vencimento original** no Bimer.  
-- Se a `DataReferencia` estiver diferente da data de vencimento original no Bimer, a automação **vai usar a `DataReferencia` do mesmo jeito**, porque é o único campo disponível na API.
+- Para **novos pagamentos** (não protegidos):
+  - A automação considera **`DataReferencia` (Bimer)** como **Dt. venc. Original (Monday)**.  
+  - A equipe financeira deve manter a **Data de Referência = Data de Vencimento Original** no Bimer para que o Monday reflita corretamente essa data.
+
+---
+
+## 🛡️ Proteção de “Dt. venc. Original” para títulos legados
+
+Para títulos que **já existiam antes da nova regra** (por exemplo, ~1600 contas a pagar que foram ajustadas manualmente no Monday), a automação implementa um mecanismo de proteção:
+
+- Existe um arquivo de configuração local:
+
+  ```text
+  src/config/original_due_dates.py
+  ```
+
+- Nele, há um dicionário no formato:
+
+  ```python
+  ORIGINAL_DUE_DATES: dict[str, str] = {
+      "ID_BIMER_1": "2024-05-10",
+      "ID_BIMER_2": "2024-06-15",
+      # ...
+  }
+  ```
+
+### Como funciona para esses IDs protegidos
+
+Para cada pagamento cujo **ID do Bimer** está em `ORIGINAL_DUE_DATES`:
+
+1. **Comparação de datas**  
+   - A automação ainda compara datas Bimer x Monday, mas:
+     - Para IDs protegidos, **diferença apenas na data original não dispara sincronização**.  
+     - Somente quando a **data de vencimento programado** divergir (Bimer x Monday) o pagamento entra na fila de sincronização.
+
+2. **Sincronização (delete + recriação)**  
+   - Se a data de vencimento programado mudou no Bimer:
+     - O item antigo no Monday é deletado.
+     - Os dados são enriquecidos via API do Bimer.
+     - **Antes de recriar o item**, a automação:
+       - Substitui a coluna **“Dt. venc. Original”** pelo valor que está em `ORIGINAL_DUE_DATES[ID_BIMER]`  
+         (ou seja, a data de vencimento original “congelada” que veio da planilha e foi revisada pelo financeiro).
+   - Resultado:
+     - **Dt. venc. Original**: fica sempre igual ao que está no dicionário/local (não é sobrescrita pela `DataReferencia` do Bimer).  
+     - **Dt. venc. Programado**: segue sendo atualizado conforme o Bimer (prorrogações, reprogramações, etc.).  
+     - Demais campos (valor, nome, centro de custo, etc.) são atualizados normalmente com base na API.
 
 > ✅ Resumo prático:  
-> A equipe financeira deve manter a **Data de Referência** no Bimer **igual** à **Data de Vencimento Original**, se quiser que o Monday mostre corretamente essa data.  
+> - Para **títulos novos**: Bimer (via `DataReferencia` e `DataVencimento`) é a fonte da verdade.  
+> - Para **títulos legados mapeados no dicionário**:  
+>   - **Vencimento programado** continua vindo do Bimer.  
+>   - **Vencimento original** vem **sempre** do arquivo `original_due_dates.py` e é protegido.
+
+> 🔒 Observação:  
+> `src/config/original_due_dates.py` **não é versionado no Git** (está no `.gitignore`).  
+> Ele deve ser gerenciado localmente/na infraestrutura de produção, com base em planilhas fornecidas pelo financeiro.
 
 ---
 
@@ -84,16 +137,19 @@ conterp-payable-sync/
 
 ### Árvore do `src/`
 
+*(exemplo simplificado — apenas os principais módulos)*
+
 ```bash
 src/
 ├── config/
-│   └── settings.py            # Carrega .env e valida variáveis
+│   ├── settings.py              # Carrega .env e valida variáveis
+│   └── original_due_dates.py    # Datas de vencimento original protegidas (NÃO versionado)
 ├── core/
-│   ├── bimer/                 # Módulos de integração Alterdata
-│   ├── monday/                # Operações no Monday (GraphQL)
-│   └── main.py                # Pipeline principal (fim-a-fim)
+│   ├── bimer/                   # Módulos de integração Alterdata (Bimer)
+│   ├── monday/                  # Operações no Monday (GraphQL, leitura, criação, sync de datas)
+│   └── main.py                  # Pipeline principal (fim-a-fim)
 └── utils/
-    └── helpers.py             # Funções auxiliares e utilitários
+    └── helpers.py               # Funções auxiliares e utilitários
 ```
 
 ---
@@ -126,7 +182,7 @@ BIMER_TIMEOUT_S=30
 
 # --- Monday API ---
 MONDAY_BASE_URL=https://api.monday.com/v2
-MONDAY_API_TOKEN=ey...r1E
+MONDAY_API_TOKEN=ey...y63
 
 # --- Monday Boards/Groups ---
 BOARD_CONTAS_A_PAGAR=10...81
@@ -239,14 +295,15 @@ echo '✅ Log enviado com sucesso!'
 Agendamento atual na EC2:
 
 ```text
-# Domingo a sexta: 20:00
+# Domingo a sexta: 10:20 e 20:00
 0 20 * * 0-5 /opt/automations/conterp-payable-sync/run.sh
+20 10 * * 0-5 /opt/automations/conterp-payable-sync/run.sh
 ```
 
 Cada execução gera um log nomeado por data/hora:
 
 ```text
-logs/cron_2025-10-13_20-00.log
+logs/cron_2025-10-13_10-20.log
 ```
 
 ---
@@ -254,9 +311,10 @@ logs/cron_2025-10-13_20-00.log
 ## 🔒 Segurança
 
 - Credenciais isoladas em `.env`  
+- Arquivo **`src/config/original_due_dates.py`** contém dados sensíveis (IDs + datas de vencimento original) e **não é versionado no Git**  
 - Requisições autenticadas com **retry/backoff automático**  
 - Execução conteinerizada (Docker)  
-- Ações idempotentes — sem recriar duplicados  
+- Ações idempotentes — sem recriar duplicados desnecessariamente  
 - Logs limpos e rastreáveis por execução  
 
 ---
