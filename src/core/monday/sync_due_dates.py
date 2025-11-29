@@ -145,31 +145,53 @@ def sync_due_dates_from_diff(
     # ===========================
     # 🔎 Filtro especial para IDs protegidos
     # ===========================
-    # Para IDs que estão em PROTECTED_ORIGINAL_IDS:
-    #   - ignoramos diferença APENAS na data original
-    #   - mas continuamos sincronizando se a data de vencimento programado mudou.
+    # Para IDs em PROTECTED_ORIGINAL_IDS:
+    #   - sincroniza se:
+    #       • vencimento programado mudou (venc_equal == False), OU
+    #       • Dt. venc. Original no Monday estiver diferente do dicionário.
     if (
         PROTECTED_ORIGINAL_IDS
-        and "ref_equal" in df_diff_dates.columns
-        and "venc_equal" in df_diff_dates.columns
+        and {"ref_equal", "venc_equal", "DtVencOriginal_monday", "ID (Bimer)"}.issubset(df_diff_dates.columns)
     ):
         df = df_diff_dates.copy()
         df["ID (Bimer)"] = df["ID (Bimer)"].astype(str).str.strip()
 
-        mask_protected = df["ID (Bimer)"].isin(PROTECTED_ORIGINAL_IDS)
+        def _row_needs_sync(row) -> bool:
+            bid = row["ID (Bimer)"]
+            # Não protegido → mantém comportamento padrão (já entrou aqui porque tem alguma diferença)
+            if bid not in PROTECTED_ORIGINAL_IDS:
+                return True
+
+            dict_date = (ORIGINAL_DUE_DATES.get(bid) or "").strip()
+            dict_date = dict_date[:10] if dict_date else ""
+
+            monday_orig = (row.get("DtVencOriginal_monday") or "").strip()
+            monday_orig = monday_orig[:10] if monday_orig else ""
+
+            venc_equal = bool(row.get("venc_equal"))
+
+            # Se for protegido E:
+            #  - vencimento programado está igual
+            #  - E a Dt. venc. Original no Monday JÁ é igual ao dicionário
+            # => não precisa sincronizar.
+            if venc_equal and dict_date and monday_orig == dict_date:
+                return False
+
+            # Casos em que queremos sincronizar:
+            #  - vencimento programado diferente
+            #  - OU Dt. venc. Original no Monday diferente do dicionário
+            return True
 
         total_before = len(df)
-
-        # Mantém:
-        # - todos que NÃO são protegidos
-        # - e, dos protegidos, APENAS onde vencimento programado está diferente
-        df = df.loc[~mask_protected | (~df["venc_equal"])].copy()
+        mask_keep = df.apply(_row_needs_sync, axis=1)
+        df = df.loc[mask_keep].copy()
 
         if verbose:
             total_after = len(df)
             print(
                 f"   🔒 Filtro IDs protegidos: {total_before} → {total_after} linhas "
-                "(para protegidos, só considera diferença em vencimento programado)."
+                "(para protegidos, sincroniza se venc. programado mudar OU "
+                "se Dt. venc. Original estiver diferente do dicionário)."
             )
 
         df_diff_dates = df
