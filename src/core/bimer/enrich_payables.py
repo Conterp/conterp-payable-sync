@@ -21,7 +21,7 @@ BIMER_TITULOS_URL = f"{ALTERDATA_BASE_URL.rstrip('/')}/api/titulosApagar"  # aju
 # Ordem final das colunas que o DF enriquecido deve ter
 ORDERED_COLUMNS: List[str] = [
     "Numero af",
-    "Dt. venc. Original",      
+    "Dt. venc. Original",
     "Dt. venc. Programado",
     "Nome da pessoa",
     "Nome curto",
@@ -122,6 +122,29 @@ def _numeric_part(desmembramento: dict | None) -> float:
         return 0.0
 
 
+def _resolve_pis_cofins_csll_total(obj: dict) -> float:
+    """
+    Resolve o total de PIS/COFINS/CSLL sem duplicidade:
+    - se o consolidado vier preenchido (> 0), usa ele;
+    - senão soma PIS + COFINS + CSLL separados.
+    """
+    consolidado = _numeric_part(obj.get("DesmembramentoPisCofinsCsll"))
+    if consolidado > 0:
+        return consolidado
+
+    pis = _numeric_part(obj.get("DesmembramentoPIS"))
+    cofins = _numeric_part(obj.get("DesmembramentoCOFINS"))
+    csll = _numeric_part(obj.get("DesmembramentoCSLL"))
+    return round(pis + cofins + csll, 2)
+
+
+def _safe_float(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except Exception:
+        return 0.0
+
+
 def _fetch_one_detail(
     session: requests.Session,
     titulo_id: str,
@@ -162,38 +185,54 @@ def _fetch_one_detail(
     short_name = " ".join(sent_to_name.split()[:2]) if sent_to_name else ""
 
     # Datas Bimer -> strings ISO (YYYY-MM-DD)
-    due_date      = _to_date_str(obj.get("DataVencimento"))   # vencimento programado
-    baixa_date    = _to_date_str(obj.get("DataBaixa"))
-    ref_date      = _to_date_str(obj.get("DataReferencia"))   # data de referência
+    due_date = _to_date_str(obj.get("DataVencimento"))    # vencimento programado
+    baixa_date = _to_date_str(obj.get("DataBaixa"))
+    ref_date = _to_date_str(obj.get("DataReferencia"))    # data de referência
 
     forma_pagamento = (obj.get("FormaPagamento") or {}).get("Nome") or ""
-    status_admin    = ((obj.get("SituacaoAdministrativa") or {}).get("Nome") or "").strip()
+    status_admin = ((obj.get("SituacaoAdministrativa") or {}).get("Nome") or "").strip()
 
-    observacao  = (obj.get("Observacao") or "").strip()
-    numero_af   = _extract_af_or_rq_number(observacao)
+    observacao = (obj.get("Observacao") or "").strip()
+    numero_af = _extract_af_or_rq_number(observacao)
 
     centro_custo_final = _cost_center_label(obj.get("Itens") or [], cc_map)
 
-    valor_atualizado = obj.get("Valor")
-    valor_liquido    = obj.get("Valor")
+    # ---------------------------
+    # Valores / desmembramentos
+    # ---------------------------
+    valor_atualizado = _safe_float(obj.get("Valor"))
 
-    desconto         = _numeric_part(obj.get("DesmembramentoDesconto"))
-    pis_cofins_csll  = _numeric_part(obj.get("DesmembramentoPisCofinsCsll"))
-    irrf             = _numeric_part(obj.get("DesmembramentoIRRF"))
-    inss             = _numeric_part(obj.get("DesmembramentoINSS"))
-    iss              = _numeric_part(obj.get("DesmembramentoISS"))
-    multa            = _numeric_part(obj.get("DesmembramentoMulta"))
-    juros            = _numeric_part(obj.get("DesmembramentoJuros"))
+    desconto = _numeric_part(obj.get("DesmembramentoDesconto"))
+    pis_cofins_csll = _resolve_pis_cofins_csll_total(obj)
+    irrf = _numeric_part(obj.get("DesmembramentoIRRF"))
+    inss = _numeric_part(obj.get("DesmembramentoINSS"))
+    iss = _numeric_part(obj.get("DesmembramentoISS"))
+    multa = _numeric_part(obj.get("DesmembramentoMulta"))
+    juros = _numeric_part(obj.get("DesmembramentoJuros"))
+    outros = _numeric_part(obj.get("DesmembramentoOutros"))
+
+    valor_liquido = round(
+        valor_atualizado
+        + multa
+        + juros
+        - desconto
+        - pis_cofins_csll
+        - irrf
+        - inss
+        - iss
+        - outros,
+        2,
+    )
 
     numero_titulo = obj.get("Numero") or ""
-    payment_id    = obj.get("Identificador") or ""
+    payment_id = obj.get("Identificador") or ""
 
     # ---------------------------
     # Dicionário final (1 linha)
     # ---------------------------
     return {
         "Numero af":                    numero_af,
-        "Dt. venc. Original":           ref_date or "",   
+        "Dt. venc. Original":           ref_date or "",
         "Dt. venc. Programado":         due_date,
         "Nome da pessoa":               sent_to_name,
         "Nome curto":                   short_name,
@@ -284,8 +323,9 @@ def enrich_payables_details(
 
 if __name__ == "__main__":
     # Exemplo rápido (substitua pelos seus dados reais):
-    ids_exemplo = ["00A0000006", "00A00007BR"]
+    ids_exemplo = ["00A0001JHE", "00A0001CGJ"]
     mapa_cc_exemplo = {"CC001": "Financeiro", "CC002": "TI"}
     df = enrich_payables_details(ids_exemplo, mapa_cc_exemplo, max_workers=8)
     print(df.head())
+    print(json.dumps(df.to_dict(orient="records"), indent=2, ensure_ascii=False, default=str))
     print(f"✅ Enriquecidos: {len(df)}")
