@@ -30,6 +30,10 @@ OUTPUT_COLUMNS = [
     "Dt. da Realização",
     "Dt. de Vencimento",
     "Dt. venc. Original",   # 👈 nova coluna no DF
+    "Valor Bruto",
+    "Multa",
+    "Juros",
+    "Vl. líquido",
 ]
 
 # === Queries GraphQL ===
@@ -143,6 +147,11 @@ def read_one_board(
     col_dt_venc         = cols_map.get("dt_venc") or "date_mkqxvzeq"
     col_dt_venc_orig    = cols_map.get("dt_venc_original") or "date_mkxstzk2"  # 👈 nova coluna
 
+    col_valor_bruto = cols_map.get("vl_titulo") or "numeric_mkqxy04g"
+    col_multa = cols_map.get("vl_multa") or "numeric_mkqxwng6"
+    col_juros = cols_map.get("vl_juros") or "numeric_mkqxsj4r"
+    col_valor_liquido = cols_map.get("vl_liquido") or "numeric_mkqx21eq"
+
     # 1) grupos do board
     data_groups = gql_request(session, QUERY_GROUPS, {"board_ids": [board_id]})
     boards = data_groups.get("boards") or []
@@ -217,6 +226,10 @@ def read_one_board(
                     "Dt. da Realização": _extract_col_value(cvals, col_dt_real),
                     "Dt. de Vencimento": _extract_col_value(cvals, col_dt_venc),
                     "Dt. venc. Original": _extract_col_value(cvals, col_dt_venc_orig),  # 👈 aqui
+                    "Valor Bruto": _extract_col_value(cvals, col_valor_bruto),
+                    "Multa": _extract_col_value(cvals, col_multa),
+                    "Juros": _extract_col_value(cvals, col_juros),  
+                    "Vl. líquido": _extract_col_value(cvals, col_valor_liquido),                  
                 })
 
             progress.update(1)
@@ -287,3 +300,4 @@ if __name__ == "__main__":
     print(f"\n{df_monday_existentes}")
     print(f"✅ Consolidado: {len(df_monday_existentes)} itens de {df_monday_existentes['Board'].nunique()} board(s).")
     print(f"🔎 IDs (Bimer) únicos encontrados: {len(ids_bimer_existentes)}")
+    print(json.dumps(df_monday_existentes.head(3).to_dict(orient="records"), indent=2, ensure_ascii=False, default=str))

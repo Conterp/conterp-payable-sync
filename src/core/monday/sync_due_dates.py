@@ -151,7 +151,16 @@ def sync_due_dates_from_diff(
     #       • Dt. venc. Original no Monday estiver diferente do dicionário.
     if (
         PROTECTED_ORIGINAL_IDS
-        and {"ref_equal", "venc_equal", "DtVencOriginal_monday", "ID (Bimer)"}.issubset(df_diff_dates.columns)
+        and {
+            "ref_equal",
+            "venc_equal",
+            "DtVencOriginal_monday",
+            "ID (Bimer)",
+            "valor_bruto_equal",
+            "multa_equal",
+            "juros_equal",
+            "valor_liquido_equal",
+        }.issubset(df_diff_dates.columns)
     ):
         df = df_diff_dates.copy()
         df["ID (Bimer)"] = df["ID (Bimer)"].astype(str).str.strip()
@@ -169,17 +178,31 @@ def sync_due_dates_from_diff(
             monday_orig = monday_orig[:10] if monday_orig else ""
 
             venc_equal = bool(row.get("venc_equal"))
-
+            valor_bruto_equal = bool(row.get("valor_bruto_equal", True))
+            multa_equal = bool(row.get("multa_equal", True))
+            juros_equal = bool(row.get("juros_equal", True))
+            valor_liquido_equal = bool(row.get("valor_liquido_equal", True))
+            
             # Se for protegido E:
             #  - vencimento programado está igual
-            #  - E a Dt. venc. Original no Monday JÁ é igual ao dicionário
+            #  - a Dt. venc. Original no Monday já é igual ao dicionário
+            #  - e os valores monitorados também estão iguais
             # => não precisa sincronizar.
-            if venc_equal and dict_date and monday_orig == dict_date:
+            if (
+                venc_equal
+                and dict_date
+                and monday_orig == dict_date
+                and valor_bruto_equal
+                and multa_equal
+                and juros_equal
+                and valor_liquido_equal
+            ):
                 return False
 
             # Casos em que queremos sincronizar:
             #  - vencimento programado diferente
-            #  - OU Dt. venc. Original no Monday diferente do dicionário
+            #  - OU Dt. venc. Original no Monday diferente do dicionário]
+            #  - OU Valores diferentes
             return True
 
         total_before = len(df)

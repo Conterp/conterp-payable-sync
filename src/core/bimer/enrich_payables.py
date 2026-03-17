@@ -323,9 +323,14 @@ def enrich_payables_details(
 
 if __name__ == "__main__":
     # Exemplo rápido (substitua pelos seus dados reais):
-    ids_exemplo = ["00A0001JHE", "00A0001CGJ"]
+    ids_exemplo = ["00A0001HLA", "00A0001CGJ"]
     mapa_cc_exemplo = {"CC001": "Financeiro", "CC002": "TI"}
     df = enrich_payables_details(ids_exemplo, mapa_cc_exemplo, max_workers=8)
-    print(df.head())
-    print(json.dumps(df.to_dict(orient="records"), indent=2, ensure_ascii=False, default=str))
+    print(df.head())    
+    print(json.dumps(
+    df.to_dict(orient="records"),
+    indent=2,
+    ensure_ascii=False,
+    default=str
+))
     print(f"✅ Enriquecidos: {len(df)}")

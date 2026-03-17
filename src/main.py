@@ -17,7 +17,7 @@ from src.core.monday.create_new_items import create_monday_items
 from src.utils.find_monday_duplicates import find_monday_duplicates
 from src.core.monday.deduplicate_items import deduplicate_cross_boards
 from src.core.monday.delete_orphans import delete_orphans
-from src.utils.compare_bimer_monday_dates import compare_bimer_monday_dates
+from src.utils.compare_bimer_monday_changes import compare_bimer_monday_changes
 from src.core.monday.sync_due_dates import sync_due_dates_from_diff
 
 
@@ -154,11 +154,11 @@ def main() -> int:
     )
 
     # 14) Comparação de datas Bimer x Monday (DataReferencia / DataVencimento)
-    print("\n1️⃣4️⃣ Comparando datas de vencimento entre Bimer e Monday...")
+    print("\n1️⃣4️⃣ Comparando Mudanças (Datas e Valores) entre Bimer e Monday...")
 
     # Recarrega snapshot atualizado do Monday para a comparação de datas
     df_monday_for_dates, _ = read_targets_and_consolidate()
-    df_diff_dates = compare_bimer_monday_dates(
+    df_diff_dates = compare_bimer_monday_changes(
         df_bimer=df_sem_exclusao,        # Bimer (sem baixa/sem exclusão) com DataReferencia / DataVencimento
         df_monday=df_monday_for_dates,   # Monday com Dt. venc. Original / Dt. de Vencimento
     )
@@ -168,8 +168,8 @@ def main() -> int:
         print(df_diff_dates)
 
 
-        # 15) Sincronizar datas (deletar desatualizados e recriar com dados do Bimer)
-    print("\n1️⃣5️⃣ Aplicando sincronização de datas (Bimer → Monday)...")
+    # 15) Sincronizar datas (deletar desatualizados e recriar com dados do Bimer)
+    print("\n1️⃣5️⃣ Aplicando sincronização de Mudanças (Bimer → Monday)...")
 
     sync_summary = sync_due_dates_from_diff(
         df_diff_dates=df_diff_dates,

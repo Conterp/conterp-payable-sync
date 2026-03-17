@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from typing import Dict, List, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from math import ceil
@@ -14,7 +16,17 @@ from src.core.bimer.auth import get_bimer_token
 from src.config.settings import ALTERDATA_BASE_URL, BIMER_TIMEOUT_S
 
 TITULOS_URL = f"{ALTERDATA_BASE_URL.rstrip('/')}/api/titulosAPagar"
-BIMER_PAYABLES_COLUMNS = ["ID", "DataBaixa", "DataExclusao", "DataReferencia", "DataVencimento"]
+BIMER_PAYABLES_COLUMNS = [
+    "ID",
+    "DataBaixa",
+    "DataExclusao",
+    "DataReferencia",
+    "DataVencimento",
+    "ValorBruto",
+    "ValorMulta",
+    "ValorJuros",
+    "ValorLiquido",
+]
 
 
 class BimerAPIError(RuntimeError):
@@ -63,14 +75,86 @@ def _to_date_str(value):
     return str(value)
 
 
+def _nested_val(obj, *keys, default=0.0):
+    cur = obj
+    for key in keys:
+        if not isinstance(cur, dict):
+            return default
+        cur = cur.get(key)
+    return cur if cur is not None else default
+
+
+def _safe_float(value) -> float:
+    try:
+        return round(float(value or 0), 2)
+    except Exception:
+        return 0.0
+
+
+def _numeric_part(desmembramento: dict | None) -> float:
+    try:
+        return round(float((desmembramento or {}).get("Valor") or 0), 2)
+    except Exception:
+        return 0.0
+
+
+def _resolve_pis_cofins_csll_total(obj: dict) -> float:
+    """
+    Resolve o total de PIS/COFINS/CSLL sem duplicidade:
+    - se o consolidado vier preenchido (> 0), usa ele;
+    - senão soma PIS + COFINS + CSLL separados.
+    """
+    consolidado = _numeric_part(obj.get("DesmembramentoPisCofinsCsll"))
+    if consolidado > 0:
+        return consolidado
+
+    pis = _numeric_part(obj.get("DesmembramentoPIS"))
+    cofins = _numeric_part(obj.get("DesmembramentoCOFINS"))
+    csll = _numeric_part(obj.get("DesmembramentoCSLL"))
+    return round(pis + cofins + csll, 2)
+
+
 def _extract_rows(items: List[dict]) -> List[dict]:
-    return [{
-        "ID":           it.get("Identificador"),
-        "DataBaixa":    _to_date_str(it.get("DataBaixa")),
-        "DataExclusao": _to_date_str(it.get("DataExclusao")),
-        "DataReferencia": _to_date_str(it.get("DataReferencia")),
-        "DataVencimento": _to_date_str(it.get("DataVencimento")),
-    } for it in (items or [])]
+    rows: List[dict] = []
+
+    for it in (items or []):
+        valor_bruto = _safe_float(it.get("Valor"))
+        valor_multa = _numeric_part(it.get("DesmembramentoMulta"))
+        valor_juros = _numeric_part(it.get("DesmembramentoJuros"))
+
+        desconto = _numeric_part(it.get("DesmembramentoDesconto"))
+        pis_cofins_csll = _resolve_pis_cofins_csll_total(it)
+        irrf = _numeric_part(it.get("DesmembramentoIRRF"))
+        inss = _numeric_part(it.get("DesmembramentoINSS"))
+        iss = _numeric_part(it.get("DesmembramentoISS"))
+        outros = _numeric_part(it.get("DesmembramentoOutros"))
+
+        valor_liquido = round(
+            valor_bruto
+            + valor_multa
+            + valor_juros
+            - desconto
+            - pis_cofins_csll
+            - irrf
+            - inss
+            - iss
+            - outros,
+            2,
+        )
+
+        rows.append({
+            "ID": it.get("Identificador"),
+            "DataBaixa": _to_date_str(it.get("DataBaixa")),
+            "DataExclusao": _to_date_str(it.get("DataExclusao")),
+            "DataReferencia": _to_date_str(it.get("DataReferencia")),
+            "DataVencimento": _to_date_str(it.get("DataVencimento")),
+            "ValorBruto": valor_bruto,
+            "ValorMulta": valor_multa,
+            "ValorJuros": valor_juros,
+            "ValorLiquido": valor_liquido,
+        })
+
+    return rows
 
 
 # --------------------------
@@ -111,7 +195,7 @@ def fetch_payables(
     batch_size: int = 200,
 ) -> Tuple[int, int, pd.DataFrame]:
     """
-    Retorna (total_paginas, total_registros, df_baixas ['ID','DataBaixa','DataExclusao']).
+    Retorna (total_paginas, total_registros, df_baixas).
 
     - fetch_all=False: baixa só a 1ª página (rápido)
     - fetch_all=True : pagina tudo em lotes paralelos (com tqdm) e monta o DF completo
@@ -137,7 +221,12 @@ def fetch_payables(
         chunk = remaining_pages[batch_index * batch_size : (batch_index + 1) * batch_size]
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {executor.submit(_fetch_page, session, params_dates, page): page for page in chunk}
-            for completed in tqdm(as_completed(futures), total=len(futures), desc=f"Carregando lotes ({batch_index+1}/{number_of_batches})", unit="pág"):
+            for completed in tqdm(
+                as_completed(futures),
+                total=len(futures),
+                desc=f"Carregando lotes ({batch_index+1}/{number_of_batches})",
+                unit="pág",
+            ):
                 page_number = futures[completed]
                 try:
                     rows, _ = completed.result()
@@ -164,6 +253,5 @@ if __name__ == "__main__":
         batch_size=200,
     )
 
-    # imprime igual ao notebook
-    print(df_baixas.head().to_string(index=True))
+    print(json.dumps(df_baixas.head(3).to_dict(orient="records"), indent=2, ensure_ascii=False, default=str))
     print(f"📃 Páginas: {total_pages} | 📄 Total de Pagamentos: {total_items}")
